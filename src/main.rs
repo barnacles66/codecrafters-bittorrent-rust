@@ -26,9 +26,10 @@ enum BValue {
     BString(String),
     BInt(i64),
     BList(Vec<BValue>),
+    BDict(Vec<(String, BValue)>),
     BNoValue,
 }
-use BValue::{BString, BInt, BList, BNoValue};
+use BValue::{BString, BInt, BList, BDict, BNoValue};
 
 fn bvalue_to_string(val: BValue) -> String {
     match val {
@@ -48,6 +49,24 @@ fn bvalue_to_string(val: BValue) -> String {
             }
             
             s += "]";
+            s
+        },
+        BDict(d) => {
+            //format!("{d:?}")
+            let mut s = String::new();
+            s += "{";
+            let mut atleast_one = false;
+            for (key, value) in d {
+                s += format!("\"{key}\":").as_str();
+                s +=  bvalue_to_string(value).as_str();
+                s += ",";
+                atleast_one = true
+            }
+            if atleast_one {
+                s.pop(); //last comma
+            }
+            
+            s += "}";
             s
         },
         BNoValue => String::new(),
@@ -134,6 +153,56 @@ fn decode_list(encoded: &str) -> (&str, BValue) {
 
 }
 
+fn is_colon(remaining: &str) -> bool {
+    remaining.get(0..1).unwrap_or("XYZ") == ":"
+}
+
+fn decode_dict(encoded: &str) -> (&str, BValue) {
+    let Some(dict_str) = encoded.get(1..) else {
+        return (encoded, BNoValue)
+    };
+
+    let mut remaining = dict_str;
+    let mut saw_no_value = false;
+    let mut v = Vec::new();
+
+    while !remaining.is_empty() && !saw_no_value  {
+        let mut remaining_02 = remaining;
+        let (rem, bkey) =  decode_value(remaining_02);
+        let key = match bkey {
+            BString(key) => {
+                remaining_02 = rem;
+                key
+            },
+            _ =>{ 
+                saw_no_value = true; 
+                continue;
+            },
+        };
+
+        let (rem, value) =  decode_value(remaining_02);
+        match value {
+            BNoValue =>{ 
+                saw_no_value = true; 
+                continue;
+            },
+            _ => {
+                remaining_02 = rem;
+            },
+        }
+        remaining = remaining_02;
+        v.push((key, value))
+    }
+
+    if is_e(remaining) {
+        (remaining.get(1..).unwrap(), BDict(v))
+    } else {
+        (encoded, BNoValue)
+    }
+
+//    (encoded, BDict(v))
+}
+
 fn decode_value(encoded: &str) -> (&str, BValue) {
     let Some(ch) = encoded.chars().next() else {
         return (encoded, BNoValue);
@@ -146,7 +215,9 @@ fn decode_value(encoded: &str) -> (&str, BValue) {
     } 
     else if ch == 'l' {
         decode_list(encoded)
-    }  
+    } else if ch == 'd' {
+        decode_dict(encoded)
+    }
     else {
         (encoded, BNoValue)
     }
