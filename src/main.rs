@@ -2,19 +2,10 @@
 use std::env;
 use std::fs::OpenOptions;
 use std::io::prelude::*;
+use std::string::ToString;
 
 use sha::sha1::Sha1;
 use sha::utils::{Digest, DigestExt};
-
-struct BDictValue {
-    dict: Vec<(String, BValue)>,
-    done: bool,
-}
-
-struct BListValue {
-    list: Vec<BValue>,
-    done: bool,
-}
 
 #[derive(Debug, Clone)]
 enum BValue {
@@ -168,240 +159,132 @@ impl BValue {
             BNoValue => None,
         }
     }
+
+    fn without_quotes(&self) -> String {
+        match self {
+            BString(with_quotes) => {
+                let Some(s_01) = with_quotes.strip_prefix("\"") else {
+                    return with_quotes.clone();
+                };
+                let Some(s_02) = s_01.strip_suffix("\"") else {
+                    return with_quotes.clone();
+                };
+                s_02.to_string()
+            },
+            _ => self.to_string(),
+        }
+    }
+}
+
+impl ToString for BValue {
+    fn to_string(&self) -> String {
+        match self {
+            BString(s) => format!("\"{s}\""),
+            BBytes(v) => format!("{} bytes", v.len()),
+            BInt(i) => format!("{i}"),
+            BList((v, _done)) => {
+                let mut s = String::new();
+                s += "[";
+                let mut atleast_one = false;
+                for value in v {
+                    s += value.to_string().as_str();
+                    s += ",";
+                    atleast_one = true
+                }
+                if atleast_one {
+                    s.pop(); //last comma
+                }
+
+                s += "]";
+                s
+            }
+            BDict((d, _done)) => {
+                //format!("{d:?}")
+                let mut s = String::new();
+                s += "{";
+                let mut atleast_one = false;
+                for (key, value) in d {
+                    s += format!("\"{key}\":").as_str();
+                    s += value.to_string().as_str();
+                    s += ",";
+                    atleast_one = true
+                }
+                if atleast_one {
+                    s.pop(); //last comma
+                }
+
+                s += "}";
+                s
+            }
+            BNoValue => String::new(),
+    }
+    }
 }
 
 use BValue::{BBytes, BDict, BInt, BList, BNoValue, BString};
 
-fn bvalue_to_string(val: &BValue) -> String {
-    match val {
-        BString(s) => format!("\"{s}\""),
-        BBytes(v) => format!("{} bytes", v.len()),
-        BInt(i) => format!("{i}"),
-        BList((v, _done)) => {
-            let mut s = String::new();
-            s += "[";
-            let mut atleast_one = false;
-            for value in v {
-                s += bvalue_to_string(value).as_str();
-                s += ",";
-                atleast_one = true
-            }
-            if atleast_one {
-                s.pop(); //last comma
-            }
-
-            s += "]";
-            s
-        }
-        BDict((d, _done)) => {
-            //format!("{d:?}")
-            let mut s = String::new();
-            s += "{";
-            let mut atleast_one = false;
-            for (key, value) in d {
-                s += format!("\"{key}\":").as_str();
-                s += bvalue_to_string(value).as_str();
-                s += ",";
-                atleast_one = true
-            }
-            if atleast_one {
-                s.pop(); //last comma
-            }
-
-            s += "}";
-            s
-        }
-        BNoValue => String::new(),
-    }
-}
-
-fn bvalue_to_string_02(val: &BValue) -> String {
-    match val {
-        BString(s) => format!("{s}"),
-        BBytes(v) => format!("{} bytes", v.len()),
-        BInt(i) => format!("{i}"),
-        BList((v, _done)) => {
-            let mut s = String::new();
-            s += "[";
-            let mut atleast_one = false;
-            for value in v {
-                s += bvalue_to_string(value).as_str();
-                s += ",";
-                atleast_one = true
-            }
-            if atleast_one {
-                s.pop(); //last comma
-            }
-
-            s += "]";
-            s
-        }
-        BDict((d, _done)) => {
-            //format!("{d:?}")
-            let mut s = String::new();
-            s += "{";
-            let mut atleast_one = false;
-            for (key, value) in d {
-                s += format!("\"{key}\":").as_str();
-                s += bvalue_to_string(value).as_str();
-                s += ",";
-                atleast_one = true
-            }
-            if atleast_one {
-                s.pop(); //last comma
-            }
-
-            s += "}";
-            s
-        }
-        BNoValue => String::new(),
-    }
-}
-
-fn bvalue_to_string_03(val: BValue, n_tabs: &mut i32) -> String {
-    match val {
-        BString(s) => format!("{s}"),
-        BBytes(v) => format!("{} bytes", v.len()),
-        BInt(i) => format!("{i}"),
-        BList((v, _done)) => {
-            let mut s = String::new();
-            //         s += "[";
-            //    let mut atleast_one = false;
-            *n_tabs += 1;
-            for value in v {
-                s += "\n";
-                for _ in 0..*n_tabs {
-                    s += "  ";
-                }
-                s += "- ";
-                s += bvalue_to_string_03(value, n_tabs).as_str();
-                //       atleast_one = true
-            }
-            *n_tabs -= 1;
-            /*
-            if atleast_one {
-                s.pop(); //last comma
-            }
-            */
-
-            //        s += "]";
-            s
-        }
-        BDict((d, _done)) => {
-            //format!("{d:?}")
-            let mut s = String::new();
-            s += "{";
-            let mut atleast_one = false;
-            for (key, value) in d {
-                s += format!("\"{key}\":").as_str();
-                s += bvalue_to_string_03(value, n_tabs).as_str();
-                s += ",";
-                atleast_one = true
-            }
-            if atleast_one {
-                s.pop(); //last comma
-            }
-
-            s += "}";
-            s
-        }
-        BNoValue => String::new(),
-    }
-}
-
-fn bvalue_to_string_pretty(val: &BValue) -> String {
-    match val {
-        BString(s) => format!("\"{s}\""),
-        BBytes(_v) => format!("Bytes..."),
-        BInt(i) => format!("{i}"),
-        BList((v, _done)) => {
-            let mut s = String::new();
-            s += "[\n";
-            let mut atleast_one = false;
-            for value in v {
-                s += bvalue_to_string(value).as_str();
-                s += ",\n";
-                atleast_one = true
-            }
-            if atleast_one {
-                s.pop(); //last comma
-            }
-
-            s += "]\n";
-            s
-        }
-        BDict((d, _done)) => {
-            //format!("{d:?}")
-            let mut s = String::new();
-            s += "{\n";
-            let mut atleast_one = false;
-            for (key, value) in d {
-                s += format!("\"{key}\":").as_str();
-                s += bvalue_to_string(value).as_str();
-                s += ",\n";
-                atleast_one = true
-            }
-            if atleast_one {
-                s.pop(); //last comma
-            }
-
-            s += "}\n";
-            s
-        }
-        BNoValue => String::new(),
-    }
-}
-
-fn decode_length(encoded: &str) -> Option<(usize, usize)> {
-    let Some(len_idx) = encoded.find(":") else {
-        return None;
+fn decode_string(encoded: &[u8]) -> (&[u8], BValue) {
+    let Some(len_idx) = encoded.iter().position(|e| *e == b':') else {
+        return (encoded, BNoValue);
     };
 
-    let Some(len_str) = encoded.get(0..len_idx) else {
-        return None;
+    let Some(len_slice) = encoded.get(0..len_idx) else {
+        return (encoded, BNoValue);
+    };
+
+    let Ok(len_str) = str::from_utf8(len_slice) else {
+        return (encoded, BNoValue);
     };
 
     let Ok(len) = len_str.parse::<usize>() else {
-        return None;
-    };
-
-    Some((len_idx, len))
-}
-
-fn decode_string(encoded: &str) -> (&str, BValue) {
-    let Some((len_idx, len)) = decode_length(encoded) else {
         return (encoded, BNoValue);
     };
 
     let start = len_idx + 1;
     let end = start + len;
-    let Some(val) = encoded.get(start..end) else {
+
+    let Some(val_slice) = encoded.get(start..end) else {
         return (encoded, BNoValue);
     };
-    let remaining = match encoded.get(end..) {
-        Some(r) => r,
-        None => "",
+
+    let bv = match str::from_utf8(val_slice) {
+        Ok(val_str) => BString(val_str.to_string()),
+        Err(_e) =>  BBytes(val_slice.to_vec()),
+        
     };
 
-    (remaining, BValue::BString(val.into()))
+    let Some(remaining) = encoded.get(end..) else {
+        println!("Couldn't get remaining");
+        return (encoded, BNoValue);
+    };
+
+    (remaining, bv)
 }
 
-fn decode_int(encoded: &str) -> (&str, BValue) {
-    let Some(e_idx) = encoded.find('e') else {
+fn decode_int(encoded: &[u8]) -> (&[u8], BValue) {
+    let Some(e_idx) = encoded.iter().position(|e| *e == b'e') else {
+        println!("Didn't find e");
         return (encoded, BNoValue);
     };
 
-    let Some(int_str) = encoded.get(1..e_idx) else {
+    let Some(int_slice) = encoded.get(1..e_idx) else {
+        println!("Couldn't get int-slice");
+        return (encoded, BNoValue);
+    };
+
+    let Ok(int_str) = str::from_utf8(int_slice) else {
+        println!("Couldn't get int-str");
         return (encoded, BNoValue);
     };
 
     let Ok(int_val) = int_str.parse::<i64>() else {
+        println!("Couldn't parse int-str: {int_str}");
         return (encoded, BNoValue);
     };
 
-    let remaining = match encoded.get(e_idx + 1..) {
-        Some(r) => r,
-        None => "",
+    let Some(remaining) = encoded.get(e_idx + 1..) else {
+        println!("Couldn't get remaining");
+        return (encoded, BNoValue);
     };
 
     (remaining, BInt(int_val))
@@ -460,24 +343,22 @@ fn encode_value(value: &BValue, write_to: &mut Vec<u8>) {
     }
 }
 
-fn is_e(remaining: &str) -> bool {
-    remaining.get(0..1).unwrap_or("XYZ") == "e"
+fn is_e(remaining: &[u8]) -> bool {
+    remaining.get(0..1).unwrap_or(b"XYZ") == b"e"
 }
 
-fn decode_list<'a>(encoded: &'a str, encoded_bytes: &Vec<u8>) -> (&'a str, BValue) {
-    let Some(list_str) = encoded.get(1..) else {
+fn decode_list(encoded: &[u8]) -> (&[u8], BValue) {
+    let Some(list_slice) = encoded.get(1..) else {
         return (encoded, BNoValue);
     };
 
-    let mut remaining = list_str;
+    let mut remaining = list_slice;
     let mut saw_no_value = false;
     let mut v = Vec::new();
     while !remaining.is_empty() && !saw_no_value {
-        let (rem, val) = decode_value(remaining, encoded_bytes);
+        let (rem, val) = decode_value(remaining);
         match val {
-            BNoValue => {
-                saw_no_value = true;
-            }
+            BNoValue => saw_no_value = true,
             _ => {
                 remaining = rem;
                 v.push(val);
@@ -498,18 +379,18 @@ fn is_colon(remaining: &str) -> bool {
     remaining.get(0..1).unwrap_or("XYZ") == ":"
 }
 
-fn decode_dict<'a>(encoded: &'a str, encoded_bytes: &Vec<u8>) -> (&'a str, BValue) {
-    let Some(dict_str) = encoded.get(1..) else {
+fn decode_dict(encoded: &[u8]) -> (&[u8], BValue) {
+    let Some(dict_slice) = encoded.get(1..) else {
         return (encoded, BNoValue);
     };
 
-    let mut remaining = dict_str;
+    let mut remaining = dict_slice;
     let mut saw_no_value = false;
     let mut v = Vec::new();
 
     while !remaining.is_empty() && !saw_no_value {
         let mut remaining_02 = remaining;
-        let (rem, bkey) = decode_value(remaining_02, encoded_bytes);
+        let (rem, bkey) = decode_value(remaining_02);
         let key = match bkey {
             BString(key) => {
                 remaining_02 = rem;
@@ -522,122 +403,49 @@ fn decode_dict<'a>(encoded: &'a str, encoded_bytes: &Vec<u8>) -> (&'a str, BValu
             }
         };
 
-        let (rem, value) = decode_value(remaining_02, encoded_bytes);
-        if !value.is_no_value() {
-            remaining_02 = rem;
-            remaining = remaining_02;
-            v.push((key, value));
-            continue;
-        }
-
-        if key != "pieces" {
-            saw_no_value = true;
-            continue;
-        }
-
-        let Some((len_idx, len)) = decode_length(remaining_02) else {
-            saw_no_value = true;
-            continue;
-        };
-
-        let Some(remaining_02) = remaining_02.get(len_idx + 1..) else {
-            saw_no_value = true;
-            continue;
-        };
-        let mut remaining_02_vec = Vec::from(remaining_02.to_string());
-
-        let mut encoded_bytes_all = Vec::<u8>::new();
-        encoded_bytes_all.append(&mut remaining_02_vec);
-        encoded_bytes_all.append(&mut encoded_bytes.clone());
-
-        let Some(pieces_bytes) = encoded_bytes_all.get(..len) else {
-            saw_no_value = true;
-            continue;
-        };
-        
-        let pieces_value = BValue::BBytes(pieces_bytes.to_vec());
-        v.push((key, pieces_value));
-
-        let Some(remaining_bytes_02) = encoded_bytes_all.get(len+1..) else {
-            saw_no_value = true;
-            continue;
-        };
-        //println!("Remaining bytes: {}", remaining_bytes_02.len());
-
-        let mut remaining_03 = match str::from_utf8(remaining_bytes_02) {
-            Ok(s) => s,
-            Err(e) => {
-                println!("from_utf8(): {e}");
-                ""
+        let (rem, value) = decode_value(remaining_02);
+        if value.is_no_value() {
+            if key == "pieces" {
+                println!("decode_dict_02(): Found pieces key");
             }
-        };
-        //println!("remaining_03: {}", remaining_03);
-
-        let mut saw_no_value_02 = false;
-        while !remaining_03.is_empty() && !saw_no_value_02 {
-            let mut remaining_04 = remaining_03;
-            let (rem, bkey) = decode_value(remaining_04, encoded_bytes);
-            let key = match bkey {
-                BString(key) => {
-                    remaining_04 = rem;
-                    key
-                }
-                _ => {
-                    saw_no_value_02 = true;
-                    //println!("Got nooooo key");
-                    //println!("Got BNoValue - key");
-                    continue;
-                }
-            };
-            //println!("key-02: {key}");
-
-            let (rem, value) = decode_value(remaining_04, encoded_bytes);
-            if value.is_no_value() {
-                //println!("Got nooooo value");
-                saw_no_value_02 = true;
-                continue;
-            }
-            //println!("value-02: {}", bvalue_to_string(value.clone()));
-
-            remaining_04 = rem;
-            remaining_03 = remaining_04;
-            v.push((key, value));
+            saw_no_value = true;
+            continue;
         }
 
-        saw_no_value = true;
+        remaining_02 = rem;
+        remaining = remaining_02;
+        v.push((key, value));
     }
 
-    let done;
+    let mut done = false;
     if is_e(remaining) {
-        done = true;
         remaining = remaining.get(1..).unwrap();
-    } else {
-        done = false;
-        //println!("Marking dict as not done!");
+        done = true;
     }
 
     (remaining, BDict((v, done)))
 }
 
-fn decode_value<'a>(encoded: &'a str, encoded_bytes: &Vec<u8>) -> (&'a str, BValue) {
-    let Some(ch) = encoded.chars().next() else {
+fn decode_value(encoded: &[u8]) -> (&[u8], BValue) {
+    let Some(b) = encoded.iter().next() else {
         return (encoded, BNoValue);
     };
 
-    if ch.is_digit(10) {
+    if b.is_ascii_digit() {
         decode_string(encoded)
-    } else if ch == 'i' {
+    } else if *b == b'i' {
         decode_int(encoded)
-    } else if ch == 'l' {
-        decode_list(encoded, encoded_bytes)
-    } else if ch == 'd' {
-        decode_dict(encoded, encoded_bytes)
+    } else if *b == b'l' {
+        decode_list(encoded) 
+    } else if *b == b'd' {
+        decode_dict(encoded)
     } else {
         (encoded, BNoValue)
     }
+
 }
 
-fn read_torrent_file(torrent_file: &str) -> Option<(String, Vec<u8>)> {
+fn read_torrent_file(torrent_file: &str) -> Option<Vec<u8>> {
     let mut f = match OpenOptions::new().read(true).open(torrent_file) {
         Ok(f) => f,
         Err(e) => {
@@ -655,6 +463,8 @@ fn read_torrent_file(torrent_file: &str) -> Option<(String, Vec<u8>)> {
         }
     };
 
+    return Some(buf);
+
     /*
     let mut len_calc = 0;
     for chunk in buf.utf8_chunks() {
@@ -668,6 +478,7 @@ fn read_torrent_file(torrent_file: &str) -> Option<(String, Vec<u8>)> {
     //eprintln!("Calculated length: {len_calc}");
     //eprintln!("File size: {len}");
 
+    /*
     let Some(utf8_chunk) = buf.utf8_chunks().next() else {
         println!("Couldn't read the initial text part");
         return None;
@@ -681,8 +492,27 @@ fn read_torrent_file(torrent_file: &str) -> Option<(String, Vec<u8>)> {
     };
 
     Some((beginning_string, remaining_bytes))
+    */
 }
 
+fn print_piece_hashes(value: &BValue) {
+    let BBytes(v) = value else {
+        return;
+    };
+
+    println!("Piece Hashes:");
+    let n_pieces = v.len()/20;
+    let mut start = 0;
+    let mut end = 0;
+    for i in 0..n_pieces {
+        let end = start + 20; 
+        let Some(hash_bin) = v.get(start..end) else {
+            break;
+        };
+        start = end;
+        println!("{}", hex::encode(hash_bin));
+    }
+}
 // Usage: your_program.sh decode "<encoded_value>"
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -696,30 +526,19 @@ fn main() {
 
     if command == "decode" {
         let encoded_value = &args[2];
-        let encoded_bytes = Vec::<u8>::new();
-        let (_remaining, decoded_value) = decode_value(encoded_value, &encoded_bytes);
+        let (_remaining, decoded_value) = decode_value(encoded_value.as_bytes());
 
-        println!("{}", bvalue_to_string(&decoded_value));
+        println!("{}", decoded_value.to_string());
     } else if command == "info" {
         let torrent_file = &args[2];
 
-        let Some((first_chunk, remaining_bytes)) = read_torrent_file(torrent_file) else {
+        let Some(full_file) = read_torrent_file(torrent_file) else {
             return;
         };
 
-        //println!("First chunk:");
-        //println!("{first_chunk}XYZ");
 
-        let (_remaining, value) = decode_value(first_chunk.as_str(), &remaining_bytes);
-        if value.is_no_value() {
-            println!("Failed to parse torrent file. Exiting");
-            return;
-        }
-
+        let (_rem, value) = decode_value(&full_file);
         //value.print();
-
-        let _s = bvalue_to_string(&value);
-        //println!("Decoded: {s}");
 
         let value_02 = value.clone();
 
@@ -730,15 +549,19 @@ fn main() {
 
         for (key, value) in torrent_dict.iter() {
             if key == "announce" {
-                println!("Tracker URL: {}", bvalue_to_string_02(&value));
+                println!("Tracker URL: {}", value.without_quotes());
             } else if key == "info" {
                 let BDict((info_dict, _done)) = value else {
                     continue;
                 };
 
                 for (key_02, value_02) in info_dict {
-                    if key_02 == "length" {
-                        println!("Length: {}", bvalue_to_string(value_02));
+                    if key_02 == "piece length" {
+                        println!("Piece Length: {}", value_02.to_string());
+                    } else if key_02 == "length" {
+                        println!("Length: {}", value_02.to_string());
+                    } else if key_02 == "pieces" {
+                        print_piece_hashes(value_02);
                     }
                 }
             }
@@ -748,12 +571,6 @@ fn main() {
             println!("Failed to find info dictionary");
             return;
         };
-
-        /*
-fn write_git_obj(obj_vec: &Vec<u8>) -> Option<Sha1> {
-    let mut sha1 = Sha1::default();
-    sha1.digest(&obj_vec[..]);
-        */
 
         let mut sha1_obj = Sha1::default();
 
@@ -769,24 +586,23 @@ fn write_git_obj(obj_vec: &Vec<u8>) -> Option<Sha1> {
 }
 
 #[test]
-fn test_bvalue_to_string_03() {
+fn test_to_string() {
     let encoded = "\
 l\
 i320e\
 i5000e\
 e";
     println!("{encoded}");
-    let (_r, bv) = decode_value("li320ei5000eli345eli222ee", &Vec::new());
+    let (_r, bv) = decode_value("li320ei5000eli345eli222ee".as_bytes());
 
-    let mut n_tabs = 0;
-    println!("BValue:{}", bvalue_to_string_03(bv, &mut n_tabs));
+    println!("BValue:{}", bv.to_string());
 }
 
 #[test]
 fn test_print() {
     let mut i = 1;
     let encoded = "i320e";
-    let (_r, bval) = decode_value(encoded, &Vec::new());
+    let (_r, bval) = decode_value(encoded.as_bytes());
     println!("{i}. Encoded: {encoded}");
     bval.print();
     println!();
@@ -795,7 +611,7 @@ fn test_print() {
     i += 1;
 
     let encoded = "5:Hello";
-    let (_r, bval) = decode_value(encoded, &Vec::new());
+    let (_r, bval) = decode_value(encoded.as_bytes());
     println!("{i}. Encoded: {encoded}");
     bval.print();
     println!();
@@ -804,7 +620,7 @@ fn test_print() {
     i += 1;
 
     let encoded = "d3:keyli320e5:Helloe4:name4:Johne";
-    let (_r, bval) = decode_value(encoded, &Vec::new());
+    let (_r, bval) = decode_value(encoded.as_bytes());
     println!("{i}. Encoded: {encoded}");
     bval.print();
     println!("---");
@@ -812,7 +628,7 @@ fn test_print() {
     i += 1;
 
     let encoded = "d3:keylli320e5:Helloee4:name4:Johne";
-    let (_r, bval) = decode_value(encoded, &Vec::new());
+    let (_r, bval) = decode_value(encoded.as_bytes());
     println!("{i}. Encoded: {encoded}");
     bval.print();
     println!("---");
@@ -820,7 +636,7 @@ fn test_print() {
     i += 1;
 
     let encoded = "d3:keylli320e5:Helloeli999eee4:name4:John4:Jackli600eee";
-    let (_r, bval) = decode_value(encoded, &Vec::new());
+    let (_r, bval) = decode_value(encoded.as_bytes());
     println!("{i}. Encoded: {encoded}");
     bval.print();
     println!("---");
@@ -828,7 +644,7 @@ fn test_print() {
     i += 1;
 
     let encoded = "d3:keylli320e5:Helloeli999eei853ee4:name4:John4:Jackli600eee";
-    let (_r, bval) = decode_value(encoded, &Vec::new());
+    let (_r, bval) = decode_value(encoded.as_bytes());
     println!("{i}. Encoded: {encoded}");
     bval.print();
     println!("---");
@@ -836,7 +652,7 @@ fn test_print() {
     i += 1;
 
     let encoded = "d3:key5:value6:key_018:value_01e";
-    let (_r, bval) = decode_value(encoded, &Vec::new());
+    let (_r, bval) = decode_value(encoded.as_bytes());
     println!("{i}. Encoded: {encoded}");
     bval.print();
     println!("---");
