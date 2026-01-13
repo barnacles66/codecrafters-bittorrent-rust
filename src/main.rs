@@ -3,9 +3,14 @@ use std::env;
 use std::fs::OpenOptions;
 use std::io::prelude::*;
 use std::string::ToString;
+use std::net::Ipv4Addr;
 
 use sha::sha1::Sha1;
 use sha::utils::{Digest, DigestExt};
+
+use url::Url;
+
+use bytes::Bytes;
 
 #[derive(Debug, Clone)]
 enum BValue {
@@ -174,6 +179,228 @@ impl BValue {
             _ => self.to_string(),
         }
     }
+
+    fn decode_string(encoded: &[u8]) -> (&[u8], BValue) {
+        let Some(len_idx) = encoded.iter().position(|e| *e == b':') else {
+            return (encoded, BNoValue);
+        };
+
+        let Some(len_slice) = encoded.get(0..len_idx) else {
+            return (encoded, BNoValue);
+        };
+
+        let Ok(len_str) = str::from_utf8(len_slice) else {
+            return (encoded, BNoValue);
+        };
+
+        let Ok(len) = len_str.parse::<usize>() else {
+            return (encoded, BNoValue);
+        };
+
+        let start = len_idx + 1;
+        let end = start + len;
+
+        let Some(val_slice) = encoded.get(start..end) else {
+            return (encoded, BNoValue);
+        };
+
+        let bv = match str::from_utf8(val_slice) {
+            Ok(val_str) => BString(val_str.to_string()),
+            Err(_e) =>  BBytes(val_slice.to_vec()),
+            
+        };
+
+        let Some(remaining) = encoded.get(end..) else {
+            println!("Couldn't get remaining");
+            return (encoded, BNoValue);
+        };
+
+        (remaining, bv)
+    }
+
+    fn decode_int(encoded: &[u8]) -> (&[u8], BValue) {
+        let Some(e_idx) = encoded.iter().position(|e| *e == b'e') else {
+            println!("Didn't find e");
+            return (encoded, BNoValue);
+        };
+
+        let Some(int_slice) = encoded.get(1..e_idx) else {
+            println!("Couldn't get int-slice");
+            return (encoded, BNoValue);
+        };
+
+        let Ok(int_str) = str::from_utf8(int_slice) else {
+            println!("Couldn't get int-str");
+            return (encoded, BNoValue);
+        };
+
+        let Ok(int_val) = int_str.parse::<i64>() else {
+            println!("Couldn't parse int-str: {int_str}");
+            return (encoded, BNoValue);
+        };
+
+        let Some(remaining) = encoded.get(e_idx + 1..) else {
+            println!("Couldn't get remaining");
+            return (encoded, BNoValue);
+        };
+
+        (remaining, BInt(int_val))
+    }
+
+    fn encode_string(to_encode: &str, write_to: &mut Vec<u8>) {
+        let encoded = format!("{}:{to_encode}", to_encode.len());
+        let _ = write_to.write(encoded.as_bytes());
+    }
+
+    fn encode_bytes(to_encode: &Vec<u8>, write_to: &mut Vec<u8>) {
+        let encoded_01 = format!("{}:", to_encode.len());
+        let _ = write_to.write(encoded_01.as_bytes());
+        let _ = write_to.write(&to_encode);
+    }
+
+    fn encode_int(to_encode: i64, write_to: &mut Vec<u8>) {
+        let encoded = format!("i{to_encode}e");
+        let _ = write_to.write(encoded.as_bytes());
+
+    }
+
+    fn encode_list(to_encode: &Vec<BValue>, write_to: &mut Vec<u8>) {
+        let header = format!("l");
+        let _ = write_to.write(header.as_bytes());
+
+        for bv in to_encode {
+            Self::encode_value(bv, write_to);
+        }
+
+        let footer = format!("e");
+        let _ = write_to.write(footer.as_bytes());
+    }
+
+    fn encode_dict(to_encode: &Vec<(String, BValue)>, write_to: &mut Vec<u8>) {
+        let header = format!("d");
+        let _ = write_to.write(header.as_bytes());
+
+        for (k, v) in to_encode {
+            Self::encode_string(k.as_str(), write_to);
+            Self::encode_value(v, write_to);
+        }
+
+        let footer = format!("e");
+        let _ = write_to.write(footer.as_bytes());
+    }
+
+    fn encode_value(value: &BValue, write_to: &mut Vec<u8>) {
+        match value {
+            BString(s) => Self::encode_string(s.as_str(), write_to),
+            BBytes(v) => Self::encode_bytes(&v, write_to),
+            BInt(i) => Self::encode_int(*i, write_to),
+            BList((v, _b)) => Self::encode_list(v, write_to),
+            BDict((v, _b)) => Self::encode_dict(v, write_to),
+            BNoValue => {},
+        }
+    }
+
+    fn is_e(remaining: &[u8]) -> bool {
+        remaining.get(0..1).unwrap_or(b"XYZ") == b"e"
+    }
+
+    fn decode_list(encoded: &[u8]) -> (&[u8], BValue) {
+        let Some(list_slice) = encoded.get(1..) else {
+            return (encoded, BNoValue);
+        };
+
+        let mut remaining = list_slice;
+        let mut saw_no_value = false;
+        let mut v = Vec::new();
+        while !remaining.is_empty() && !saw_no_value {
+            let (rem, val) = Self::decode_value(remaining);
+            match val {
+                BNoValue => saw_no_value = true,
+                _ => {
+                    remaining = rem;
+                    v.push(val);
+                }
+            }
+        }
+
+        let mut done = false;
+        if Self::is_e(remaining) {
+            remaining = remaining.get(1..).unwrap();
+            done = true;
+        }
+
+        (remaining, BList((v, done)))
+    }
+
+    fn is_colon(remaining: &str) -> bool {
+        remaining.get(0..1).unwrap_or("XYZ") == ":"
+    }
+
+    fn decode_dict(encoded: &[u8]) -> (&[u8], BValue) {
+        let Some(dict_slice) = encoded.get(1..) else {
+            return (encoded, BNoValue);
+        };
+
+        let mut remaining = dict_slice;
+        let mut saw_no_value = false;
+        let mut v = Vec::new();
+
+        while !remaining.is_empty() && !saw_no_value {
+            let mut remaining_02 = remaining;
+            let (rem, bkey) = Self::decode_value(remaining_02);
+            let key = match bkey {
+                BString(key) => {
+                    remaining_02 = rem;
+                    key
+                }
+                _ => {
+                    saw_no_value = true;
+                    //println!("Got BNoValue - key");
+                    continue;
+                }
+            };
+
+            let (rem, value) = Self::decode_value(remaining_02);
+            if value.is_no_value() {
+                if key == "pieces" {
+                    println!("decode_dict_02(): Found pieces key");
+                }
+                saw_no_value = true;
+                continue;
+            }
+
+            remaining_02 = rem;
+            remaining = remaining_02;
+            v.push((key, value));
+        }
+
+        let mut done = false;
+        if Self::is_e(remaining) {
+            remaining = remaining.get(1..).unwrap();
+            done = true;
+        }
+
+        (remaining, BDict((v, done)))
+    }
+
+    fn decode_value(encoded: &[u8]) -> (&[u8], BValue) {
+        let Some(b) = encoded.iter().next() else {
+            return (encoded, BNoValue);
+        };
+
+        if b.is_ascii_digit() {
+            Self::decode_string(encoded)
+        } else if *b == b'i' {
+            Self::decode_int(encoded)
+        } else if *b == b'l' {
+            Self::decode_list(encoded) 
+        } else if *b == b'd' {
+            Self::decode_dict(encoded)
+        } else {
+            (encoded, BNoValue)
+        }
+
+    }
 }
 
 impl ToString for BValue {
@@ -223,297 +450,274 @@ impl ToString for BValue {
 
 use BValue::{BBytes, BDict, BInt, BList, BNoValue, BString};
 
-fn decode_string(encoded: &[u8]) -> (&[u8], BValue) {
-    let Some(len_idx) = encoded.iter().position(|e| *e == b':') else {
-        return (encoded, BNoValue);
-    };
+fn handle_decode(encoded_value: &String) {
+    let (_remaining, decoded_value) = BValue::decode_value(encoded_value.as_bytes());
 
-    let Some(len_slice) = encoded.get(0..len_idx) else {
-        return (encoded, BNoValue);
-    };
-
-    let Ok(len_str) = str::from_utf8(len_slice) else {
-        return (encoded, BNoValue);
-    };
-
-    let Ok(len) = len_str.parse::<usize>() else {
-        return (encoded, BNoValue);
-    };
-
-    let start = len_idx + 1;
-    let end = start + len;
-
-    let Some(val_slice) = encoded.get(start..end) else {
-        return (encoded, BNoValue);
-    };
-
-    let bv = match str::from_utf8(val_slice) {
-        Ok(val_str) => BString(val_str.to_string()),
-        Err(_e) =>  BBytes(val_slice.to_vec()),
-        
-    };
-
-    let Some(remaining) = encoded.get(end..) else {
-        println!("Couldn't get remaining");
-        return (encoded, BNoValue);
-    };
-
-    (remaining, bv)
+    println!("{}", decoded_value.to_string());
 }
 
-fn decode_int(encoded: &[u8]) -> (&[u8], BValue) {
-    let Some(e_idx) = encoded.iter().position(|e| *e == b'e') else {
-        println!("Didn't find e");
-        return (encoded, BNoValue);
-    };
-
-    let Some(int_slice) = encoded.get(1..e_idx) else {
-        println!("Couldn't get int-slice");
-        return (encoded, BNoValue);
-    };
-
-    let Ok(int_str) = str::from_utf8(int_slice) else {
-        println!("Couldn't get int-str");
-        return (encoded, BNoValue);
-    };
-
-    let Ok(int_val) = int_str.parse::<i64>() else {
-        println!("Couldn't parse int-str: {int_str}");
-        return (encoded, BNoValue);
-    };
-
-    let Some(remaining) = encoded.get(e_idx + 1..) else {
-        println!("Couldn't get remaining");
-        return (encoded, BNoValue);
-    };
-
-    (remaining, BInt(int_val))
+struct Torrent {
+    tracker_url: String,
+    piece_length: i64,
+    length: i64,
+    info_hash: Vec::<u8>,
+    pieces: Vec::<u8>,
+    full_file: Vec::<u8>,
+    decoded: BValue,
 }
 
-fn encode_string(to_encode: &str, write_to: &mut Vec<u8>) {
-    let encoded = format!("{}:{to_encode}", to_encode.len());
-    let _ = write_to.write(encoded.as_bytes());
-}
+impl Torrent {
+    fn new(torrent_file: &str) -> Option<Torrent> {
+        let Some(full_file) = Self::read_torrent_file(torrent_file) else {
+            return None;
+        };
 
-fn encode_bytes(to_encode: &Vec<u8>, write_to: &mut Vec<u8>) {
-    let encoded_01 = format!("{}:", to_encode.len());
-    let _ = write_to.write(encoded_01.as_bytes());
-    let _ = write_to.write(&to_encode);
-}
+        let (_rem, value) = BValue::decode_value(&full_file);
+        //value.print();
 
-fn encode_int(to_encode: i64, write_to: &mut Vec<u8>) {
-    let encoded = format!("i{to_encode}e");
-    let _ = write_to.write(encoded.as_bytes());
+        let BDict((torrent_dict, _done)) = &value else {
+            println!("Torrent file isn't a dictionary. Exiting.");
+            return None;
+        };
 
-}
+        let mut tracker_url = String::new();
+        let mut piece_length = 0_i64;
+        let mut length = 0_i64;
+        let mut pieces = Vec::<u8>::new();
 
-fn encode_list(to_encode: &Vec<BValue>, write_to: &mut Vec<u8>) {
-    let header = format!("l");
-    let _ = write_to.write(header.as_bytes());
+        for (key, value) in torrent_dict.iter() {
+            if key == "announce" {
+                tracker_url = value.without_quotes();
+            } else if key == "info" {
+                let BDict((info_dict, _done)) = value else {
+                    continue;
+                };
 
-    for bv in to_encode {
-        encode_value(bv, write_to);
-    }
+                for (key_02, value_02) in info_dict {
+                    if key_02 == "piece length" {
+                        match value_02 {
+                            BInt(len) => piece_length = *len,
+                            _ => continue,
+                        }
+                    } else if key_02 == "length" {
+                        match value_02 {
+                            BInt(len) => length = *len,
+                            _ => continue,
+                        }
+                    } else if key_02 == "pieces" {
+                        let BBytes(v) = value_02 else {
+                            continue;
+                        };
+                        pieces = v.clone();
 
-    let footer = format!("e");
-    let _ = write_to.write(footer.as_bytes());
-}
-
-fn encode_dict(to_encode: &Vec<(String, BValue)>, write_to: &mut Vec<u8>) {
-    let header = format!("d");
-    let _ = write_to.write(header.as_bytes());
-
-    for (k, v) in to_encode {
-        encode_string(k.as_str(), write_to);
-        encode_value(v, write_to);
-    }
-
-    let footer = format!("e");
-    let _ = write_to.write(footer.as_bytes());
-}
-
-fn encode_value(value: &BValue, write_to: &mut Vec<u8>) {
-    match value {
-        BString(s) => encode_string(s.as_str(), write_to),
-        BBytes(v) => encode_bytes(&v, write_to),
-        BInt(i) => encode_int(*i, write_to),
-        BList((v, _b)) => encode_list(v, write_to),
-        BDict((v, _b)) => encode_dict(v, write_to),
-        BNoValue => {},
-    }
-}
-
-fn is_e(remaining: &[u8]) -> bool {
-    remaining.get(0..1).unwrap_or(b"XYZ") == b"e"
-}
-
-fn decode_list(encoded: &[u8]) -> (&[u8], BValue) {
-    let Some(list_slice) = encoded.get(1..) else {
-        return (encoded, BNoValue);
-    };
-
-    let mut remaining = list_slice;
-    let mut saw_no_value = false;
-    let mut v = Vec::new();
-    while !remaining.is_empty() && !saw_no_value {
-        let (rem, val) = decode_value(remaining);
-        match val {
-            BNoValue => saw_no_value = true,
-            _ => {
-                remaining = rem;
-                v.push(val);
+                    }
+                }
             }
+        }
+
+        let Some(info_dict) = value.get_dict("info") else {
+            println!("Failed to find info dictionary");
+            return None;
+        };
+
+        let mut sha1_obj = Sha1::default();
+        let mut buff = Vec::<u8>::new();
+        BValue::encode_value(&info_dict, &mut buff);
+        sha1_obj.digest(&buff[..]);
+
+        let info_hash = sha1_obj.to_bytes();
+        
+        Some(Self {
+            tracker_url,
+            piece_length,
+            length,
+            info_hash,
+            pieces,
+            full_file,
+            decoded: value,
+        })
+    }
+
+    fn read_torrent_file(torrent_file: &str) -> Option<Vec<u8>> {
+        let mut f = match OpenOptions::new().read(true).open(torrent_file) {
+            Ok(f) => f,
+            Err(e) => {
+                println!("Failed to open torrent file: {torrent_file}: {e}");
+                return None;
+            }
+        };
+
+        let mut buf = Vec::new();
+        let _len = match f.read_to_end(&mut buf) {
+            Ok(l) => l,
+            Err(e) => {
+                println!("Failed to read file: {e}");
+                return None;
+            }
+        };
+
+        return Some(buf);
+    }
+
+    fn print_piece_hashes(&self) {
+        println!("Piece Hashes:");
+        let n_pieces = self.pieces.len()/20;
+        let mut start = 0;
+        let mut end;
+        for _ in 0..n_pieces {
+            end = start + 20; 
+            let Some(hash_bin) = self.pieces.get(start..end) else {
+                break;
+            };
+            start = end;
+            println!("{}", hex::encode(hash_bin));
         }
     }
 
-    let mut done = false;
-    if is_e(remaining) {
-        remaining = remaining.get(1..).unwrap();
-        done = true;
+    fn print(&self) {
+        println!("Tracker URL: {}", self.tracker_url);
+        println!("Length: {}", self.length);
+        println!("Piece Length: {}", self.piece_length);
+        println!("Info Hash: {}", hex::encode(&self.info_hash));
+        self.print_piece_hashes();
+    }
+}
+
+struct TorrentClient {
+    torrent: Torrent,
+}
+
+impl TorrentClient {
+    fn print_info(&self) {
+        self.torrent.print();
     }
 
-    (remaining, BList((v, done)))
-}
+    fn prepare_tracker_url(&self) -> Option<Url> {
+        let hash_string = percent_encoding::percent_encode
+            (&self.torrent.info_hash, percent_encoding::NON_ALPHANUMERIC)
+            .to_string();
 
-fn is_colon(remaining: &str) -> bool {
-    remaining.get(0..1).unwrap_or("XYZ") == ":"
-}
+        let tracker_url = format!("{}?info_hash={hash_string}",
+                                        self.torrent.tracker_url);
 
-fn decode_dict(encoded: &[u8]) -> (&[u8], BValue) {
-    let Some(dict_slice) = encoded.get(1..) else {
-        return (encoded, BNoValue);
-    };
-
-    let mut remaining = dict_slice;
-    let mut saw_no_value = false;
-    let mut v = Vec::new();
-
-    while !remaining.is_empty() && !saw_no_value {
-        let mut remaining_02 = remaining;
-        let (rem, bkey) = decode_value(remaining_02);
-        let key = match bkey {
-            BString(key) => {
-                remaining_02 = rem;
-                key
+        let mut url = match Url::parse(&tracker_url) {
+            Ok(url) => url,
+            Err(e) => {
+                println!("Failed to parse url: {tracker_url}: {e}");
+                return None;
             }
-            _ => {
-                saw_no_value = true;
-                //println!("Got BNoValue - key");
+        };
+
+        //self.torrent.print();
+
+        url.query_pairs_mut()
+            .append_pair("peer_id", "12345678901234567890")
+            .append_pair("port", "6881")
+            .append_pair("uploaded", "0")
+            .append_pair("downloaded", "0")
+            .append_pair("left", &self.torrent.length.to_string())
+            .append_pair("compact", "1");
+
+        Some(url)
+    }
+
+    fn fetch_response_body(&self, url: Url) -> Option<Bytes> {
+        let response = match reqwest::blocking::get(url) {
+            Ok(response) => response,
+            Err(e) => {
+                println!("Failed to GET url: {e}");
+                return None;
+            }
+        };
+        //println!("Response: {:?}", response);
+
+        let body = match response.bytes() {
+            Ok(b) => b,
+            Err(e) => {
+                println!("Failed to get response body: {e}");
+                return None;
+            }
+        };
+
+        Some(body)
+    }
+
+    fn extract_peer_details(&self, body_bvalue: BValue) -> Option<Vec<(Ipv4Addr, u16)>> {
+        let BDict((body_dict, _done)) = body_bvalue else {
+            println!("Body is not a bencoded dictionary. Returning.");
+            return None;
+        };
+
+        let mut peer_details = Vec::<(Ipv4Addr, u16)>::new();
+        
+        for (k, v) in body_dict {
+            if k != "peers" {
                 continue;
             }
-        };
 
-        let (rem, value) = decode_value(remaining_02);
-        if value.is_no_value() {
-            if key == "pieces" {
-                println!("decode_dict_02(): Found pieces key");
+            let BBytes(peers) = &v else {
+                continue;
+            };
+
+            let mut remaining:&[u8] = peers;
+            while !remaining.is_empty() {
+                let Some(peer_ip_bytes) = remaining.get(0..4) else {
+                    break;
+                };
+                let Some(rem) = remaining.get(4..) else {
+                    break;
+                };
+                remaining = rem;
+
+                let mut peer_ip_array:[u8;4] = [0, 0, 0, 0];
+                for i in 0..4 {
+                    peer_ip_array[i] = *peer_ip_bytes.get(i).unwrap();
+                }
+                let peer_ip_addr = Ipv4Addr::from_octets(peer_ip_array);
+
+                let Some(peer_port_bytes) = remaining.get(0..2) else {
+                    break;
+                };
+                let Some(rem) = remaining.get(2..) else {
+                    break;
+                };
+                remaining = rem;
+
+                let mut peer_port_array:[u8;2] = [0, 0];
+                for i in 0..2 {
+                    peer_port_array[i] = *peer_port_bytes.get(i).unwrap();
+                }
+                let port_number = u16::from_be_bytes(peer_port_array);
+
+                peer_details.push((peer_ip_addr, port_number));
+
             }
-            saw_no_value = true;
-            continue;
         }
 
-        remaining_02 = rem;
-        remaining = remaining_02;
-        v.push((key, value));
+        Some(peer_details)
     }
 
-    let mut done = false;
-    if is_e(remaining) {
-        remaining = remaining.get(1..).unwrap();
-        done = true;
-    }
-
-    (remaining, BDict((v, done)))
-}
-
-fn decode_value(encoded: &[u8]) -> (&[u8], BValue) {
-    let Some(b) = encoded.iter().next() else {
-        return (encoded, BNoValue);
-    };
-
-    if b.is_ascii_digit() {
-        decode_string(encoded)
-    } else if *b == b'i' {
-        decode_int(encoded)
-    } else if *b == b'l' {
-        decode_list(encoded) 
-    } else if *b == b'd' {
-        decode_dict(encoded)
-    } else {
-        (encoded, BNoValue)
-    }
-
-}
-
-fn read_torrent_file(torrent_file: &str) -> Option<Vec<u8>> {
-    let mut f = match OpenOptions::new().read(true).open(torrent_file) {
-        Ok(f) => f,
-        Err(e) => {
-            println!("Failed to open torrent file: {torrent_file}: {e}");
-            return None;
-        }
-    };
-
-    let mut buf = Vec::new();
-    let _len = match f.read_to_end(&mut buf) {
-        Ok(l) => l,
-        Err(e) => {
-            println!("Failed to read file: {e}");
-            return None;
-        }
-    };
-
-    return Some(buf);
-
-    /*
-    let mut len_calc = 0;
-    for chunk in buf.utf8_chunks() {
-        let valid_part = chunk.valid();
-        len_calc += valid_part.len();
-
-        let invalid_part = chunk.invalid();
-        len_calc += invalid_part.len();
-    }
-    */
-    //eprintln!("Calculated length: {len_calc}");
-    //eprintln!("File size: {len}");
-
-    /*
-    let Some(utf8_chunk) = buf.utf8_chunks().next() else {
-        println!("Couldn't read the initial text part");
-        return None;
-    };
-
-    let beginning_string = utf8_chunk.valid().to_string();
-
-    let remaining_bytes = match buf.get(beginning_string.len()..) {
-        Some(after_beginning_string) => after_beginning_string.to_vec(),
-        None => Vec::new(),
-    };
-
-    Some((beginning_string, remaining_bytes))
-    */
-}
-
-fn print_piece_hashes(value: &BValue) {
-    let BBytes(v) = value else {
-        return;
-    };
-
-    println!("Piece Hashes:");
-    let n_pieces = v.len()/20;
-    let mut start = 0;
-    let mut end = 0;
-    for i in 0..n_pieces {
-        let end = start + 20; 
-        let Some(hash_bin) = v.get(start..end) else {
-            break;
+    fn handle_peers(&self) {
+        let Some(url) = self.prepare_tracker_url() else {
+            return;
         };
-        start = end;
-        println!("{}", hex::encode(hash_bin));
+        //println!("Url: {}", url);
+
+        let Some(body) = self.fetch_response_body(url) else {
+            return;
+        };
+
+        let (_remaining, body_bvalue) = BValue::decode_value(&body);
+        //body_bvalue.print();
+
+        let Some(peer_details) = self.extract_peer_details(body_bvalue) else {
+            return;
+        };
+
+        peer_details.iter().for_each(|(ip, port)| println!("{ip}:{port}"));
     }
 }
-// Usage: your_program.sh decode "<encoded_value>"
+
 fn main() {
     let args: Vec<String> = env::args().collect();
 
@@ -525,62 +729,26 @@ fn main() {
     let command = &args[1];
 
     if command == "decode" {
-        let encoded_value = &args[2];
-        let (_remaining, decoded_value) = decode_value(encoded_value.as_bytes());
-
-        println!("{}", decoded_value.to_string());
+        handle_decode(&args[2]);
     } else if command == "info" {
-        let torrent_file = &args[2];
-
-        let Some(full_file) = read_torrent_file(torrent_file) else {
+        let Some(torrent) = Torrent::new(&args[2]) else {
             return;
         };
 
+        let torrent_client = TorrentClient {torrent};
 
-        let (_rem, value) = decode_value(&full_file);
-        //value.print();
-
-        let value_02 = value.clone();
-
-        let BDict((torrent_dict, _done)) = value else {
-            println!("Torrent file isn't a dictionary. Exiting.");
+        torrent_client.print_info();
+    } else if command == "peers" {
+        let Some(torrent) = Torrent::new(&args[2]) else {
             return;
         };
 
-        for (key, value) in torrent_dict.iter() {
-            if key == "announce" {
-                println!("Tracker URL: {}", value.without_quotes());
-            } else if key == "info" {
-                let BDict((info_dict, _done)) = value else {
-                    continue;
-                };
+        let torrent_client = TorrentClient {torrent};
 
-                for (key_02, value_02) in info_dict {
-                    if key_02 == "piece length" {
-                        println!("Piece Length: {}", value_02.to_string());
-                    } else if key_02 == "length" {
-                        println!("Length: {}", value_02.to_string());
-                    } else if key_02 == "pieces" {
-                        print_piece_hashes(value_02);
-                    }
-                }
-            }
-        }
+        torrent_client.handle_peers();
+    }
 
-        let Some(info_dict) = value_02.get_dict("info") else {
-            println!("Failed to find info dictionary");
-            return;
-        };
-
-        let mut sha1_obj = Sha1::default();
-
-        let mut buff = Vec::<u8>::new();
-        encode_value(&info_dict, &mut buff);
-        sha1_obj.digest(&buff[..]);
-        let hash_string = sha1_obj.to_hex();
-        println!("Info Hash: {hash_string}");
-
-    } else {
+    else {
         println!("unknown command: {}", args[1])
     }
 }
@@ -724,5 +892,4 @@ fn test_dict() {
     assert_eq!(String::from_utf8(buff).unwrap(),
         "d5:firsti896e6:second5:Helloe".to_string());
 }
-
 
