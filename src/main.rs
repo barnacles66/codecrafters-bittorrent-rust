@@ -3,7 +3,10 @@ use std::env;
 use std::fs::OpenOptions;
 use std::io::prelude::*;
 use std::string::ToString;
+
 use std::net::Ipv4Addr;
+use std::net::TcpStream;
+use std::net::ToSocketAddrs;
 
 use sha::sha1::Sha1;
 use sha::utils::{Digest, DigestExt};
@@ -592,6 +595,235 @@ impl TorrentClient {
         self.torrent.print();
     }
 
+    fn handle_peers(&self) {
+        let Some(url) = self.prepare_tracker_url() else {
+            return;
+        };
+        //println!("Url: {}", url);
+
+        let Some(body) = self.fetch_response_body(url) else {
+            return;
+        };
+
+        let (_remaining, body_bvalue) = BValue::decode_value(&body);
+        //body_bvalue.print();
+
+        let Some(peer_details) = self.extract_peer_details(body_bvalue) else {
+            return;
+        };
+
+        peer_details.iter().for_each(|(ip, port)| println!("{ip}:{port}"));
+    }
+
+    fn handle_handshake(&self, peer_ip_port: &str) {
+        //self.print_info();
+        //self.handle_peers();
+
+        let Some((peer_ip_addr, peer_port)) = self.parse_ip_port(peer_ip_port) else {
+            return;
+        };
+        //println!("peer IP:port: {peer_ip_addr}:{peer_port}");
+
+        let handshake = self.prepare_handshake_msg();
+
+        let Some(mut stream) = self.write_handshake_msg(peer_ip_addr, peer_port, &handshake) else {
+            return;
+        };
+
+        let mut peer_handshake:[u8;68] = [0;68];
+        if let Err(read_err) = stream.read_exact(&mut peer_handshake) {
+            println!("Failed to read peer handshake message: {read_err}");
+            return;
+        }
+
+        let Some(peer_id) = self.parse_handshake_msg(&peer_handshake) else {
+            println!("Couldn't extract peer ID from handshake.");
+            return;
+        };
+        println!("Peer ID: {peer_id}");
+
+    }
+
+    fn write_handshake_msg(&self, peer_ip_addr: Ipv4Addr, peer_port: u16, handshake: &[u8]) -> Option<TcpStream> {
+        let mut s_addr_iter = match (peer_ip_addr, peer_port).to_socket_addrs() {
+            Ok(s_addr) => s_addr,
+            Err(e) => {
+                println!("Failed to create a socket_addr from {peer_ip_addr}:{peer_port}:{e}");
+                return None;
+            }
+        };
+
+        let Some(sock_addr) = s_addr_iter.next() else {
+            println!("Socket address iterator is empty");
+            return None;
+        };
+
+        let mut stream = match TcpStream::connect(sock_addr) {
+            Ok(stream) => stream,
+            Err(e) =>{
+                println!("Failed to connect to {peer_ip_addr}:{peer_port}: {e}");
+                return None;
+            }
+        };
+
+        if let Err(write_err) = stream.write_all(&handshake) {
+            println!("Failed to write handshake message to peer: {write_err}");
+            return None;
+        }
+
+        Some(stream)
+    }
+
+
+    fn parse_handshake_msg(&self, handshake: &[u8]) -> Option<String> {
+        let mut start = 0;
+        let mut end = 0;
+
+        end += 1;
+        let Some(len_slice) = handshake.get(start..end) else {
+            return None;
+        };
+        if len_slice.is_empty() {
+            return None;
+        }
+        let len = len_slice[0];
+        if len != 19 {
+            return None;
+        }
+
+        start = end;
+        end += 19;
+        let Some(proto_name) = handshake.get(start..end) else {
+            println!("Failed to get protocol name in handshake");
+            return None;
+        };
+        let proto_str = match str::from_utf8(proto_name){
+            Ok(p) => p,
+            Err(e) => {
+                println!("Protocol name is not utf8: {e}");
+                return None;
+            }
+        };
+        if proto_str != "BitTorrent protocol" {
+            println!("Protocol name in handshake is wrong");
+            return None;
+        }
+        //println!("Protocol name: {proto_str}");
+
+        /* reserved bytes */
+        end += 8;
+
+        start = end;
+        end += 20;
+        let Some(info_hash_bytes) = handshake.get(start..end) else {
+            println!("Failed to get info hash in handshake");
+            return None;
+        };
+
+        if info_hash_bytes != self.torrent.info_hash {
+            println!("Info hash doesn't match. Returning");
+            return None;
+        }
+
+        start = end;
+        end += 20;
+        let Some(peer_id_bytes) = handshake.get(start..end) else {
+            println!("Failed to get peer-id in handshake");
+            return None;
+        };
+
+        Some(hex::encode(peer_id_bytes))
+    }
+
+    fn prepare_handshake_msg(&self) -> Vec<u8> {
+        let mut handshake = Vec::<u8>::new();
+
+        let len:[u8;1] = [19_u8];
+        let _ = handshake.write(&len);
+
+        let protocol = "BitTorrent protocol";
+        let _ = handshake.write(protocol.as_bytes());
+
+        let reserved:[u8;8] = [0;8];
+        let _ = handshake.write(&reserved);
+
+        let _ = handshake.write(&self.torrent.info_hash);
+
+        let peer_id = "012345678901234567890";
+        let _ = handshake.write(peer_id.as_bytes());
+
+        handshake
+    }
+
+    fn parse_ip_port(&self, peer_ip_port: &str) -> Option<(Ipv4Addr, u16)> {
+        let Some(port_idx) = peer_ip_port.find(":") else {
+            println!("Failed to extract IP-port details from {peer_ip_port}. Returning.");
+            return None;
+        };
+
+        let Some(ip_str) = peer_ip_port.get(0..port_idx) else {
+            println!("Failed to extract IP from {peer_ip_port}. Returning.");
+            return None;
+        };
+        let peer_ip_addr = match ip_str.parse::<Ipv4Addr>() {
+            Ok(ip) => ip,
+            Err(e) => {
+                println!("Failed to parse IP address: {ip_str}: {e}. Returning.");
+                return None;
+            }
+        };
+
+        let Some(port_str) = peer_ip_port.get(port_idx+1..) else {
+            println!("Failed to extract port details. Returning.");
+            return None;
+        };
+
+        let peer_port = match port_str.parse::<u16>() {
+            Ok(p) => p,
+            Err(e) => {
+                println!("Failed to parse port from {port_str}: {e}");
+                return None;
+            }
+        };
+
+        Some((peer_ip_addr, peer_port))
+
+    }
+
+    fn parse_ip_port_bytes<'a>(&self, peer_ip_port_bytes: &'a [u8]) -> Option<(&'a [u8], Ipv4Addr, u16)> {
+        let mut remaining = peer_ip_port_bytes;
+
+        let Some(peer_ip_bytes) = remaining.get(0..4) else {
+            return None;
+        };
+        let Some(rem) = remaining.get(4..) else {
+            return None;
+        };
+        remaining = rem;
+
+        let mut peer_ip_array:[u8;4] = [0, 0, 0, 0];
+        for i in 0..4 {
+            peer_ip_array[i] = *peer_ip_bytes.get(i).unwrap();
+        }
+        let peer_ip_addr = Ipv4Addr::from_octets(peer_ip_array);
+
+        let Some(peer_port_bytes) = remaining.get(0..2) else {
+            return None;
+        };
+        let Some(rem) = remaining.get(2..) else {
+            return None;
+        };
+        remaining = rem;
+
+        let mut peer_port_array:[u8;2] = [0, 0];
+        for i in 0..2 {
+            peer_port_array[i] = *peer_port_bytes.get(i).unwrap();
+        }
+        let port_number = u16::from_be_bytes(peer_port_array);
+
+        Some((remaining, peer_ip_addr, port_number))
+    }
+
     fn prepare_tracker_url(&self) -> Option<Url> {
         let hash_string = percent_encoding::percent_encode
             (&self.torrent.info_hash, percent_encoding::NON_ALPHANUMERIC)
@@ -661,35 +893,14 @@ impl TorrentClient {
 
             let mut remaining:&[u8] = peers;
             while !remaining.is_empty() {
-                let Some(peer_ip_bytes) = remaining.get(0..4) else {
-                    break;
-                };
-                let Some(rem) = remaining.get(4..) else {
-                    break;
-                };
-                remaining = rem;
 
-                let mut peer_ip_array:[u8;4] = [0, 0, 0, 0];
-                for i in 0..4 {
-                    peer_ip_array[i] = *peer_ip_bytes.get(i).unwrap();
-                }
-                let peer_ip_addr = Ipv4Addr::from_octets(peer_ip_array);
-
-                let Some(peer_port_bytes) = remaining.get(0..2) else {
-                    break;
-                };
-                let Some(rem) = remaining.get(2..) else {
+                let Some((rem, peer_ip_addr, peer_port)) 
+                    = self.parse_ip_port_bytes(remaining) else {
                     break;
                 };
                 remaining = rem;
 
-                let mut peer_port_array:[u8;2] = [0, 0];
-                for i in 0..2 {
-                    peer_port_array[i] = *peer_port_bytes.get(i).unwrap();
-                }
-                let port_number = u16::from_be_bytes(peer_port_array);
-
-                peer_details.push((peer_ip_addr, port_number));
+                peer_details.push((peer_ip_addr, peer_port));
 
             }
         }
@@ -697,25 +908,6 @@ impl TorrentClient {
         Some(peer_details)
     }
 
-    fn handle_peers(&self) {
-        let Some(url) = self.prepare_tracker_url() else {
-            return;
-        };
-        //println!("Url: {}", url);
-
-        let Some(body) = self.fetch_response_body(url) else {
-            return;
-        };
-
-        let (_remaining, body_bvalue) = BValue::decode_value(&body);
-        //body_bvalue.print();
-
-        let Some(peer_details) = self.extract_peer_details(body_bvalue) else {
-            return;
-        };
-
-        peer_details.iter().for_each(|(ip, port)| println!("{ip}:{port}"));
-    }
 }
 
 fn main() {
@@ -746,9 +938,20 @@ fn main() {
         let torrent_client = TorrentClient {torrent};
 
         torrent_client.handle_peers();
-    }
+    } else if command == "handshake" {
+        if args.len() < 3 {
+            println!("Too few arguments. Exiting.");
+            return;
+        }
 
-    else {
+        let Some(torrent) = Torrent::new(&args[2]) else {
+            return;
+        };
+
+        let torrent_client = TorrentClient {torrent};
+
+        torrent_client.handle_handshake(&args[3]);
+    } else {
         println!("unknown command: {}", args[1])
     }
 }
