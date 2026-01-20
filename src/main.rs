@@ -464,12 +464,13 @@ struct Torrent {
     piece_length: i64,
     length: i64,
     info_hash: Vec::<u8>,
-    pieces: Vec::<u8>,
+    pieces: Vec::<Vec::<u8>>,
     full_file: Vec::<u8>,
     decoded: BValue,
 }
 
 impl Torrent {
+
     fn new(torrent_file: &str) -> Option<Torrent> {
         let Some(full_file) = Self::read_torrent_file(torrent_file) else {
             return None;
@@ -486,7 +487,7 @@ impl Torrent {
         let mut tracker_url = String::new();
         let mut piece_length = 0_i64;
         let mut length = 0_i64;
-        let mut pieces = Vec::<u8>::new();
+        let mut pieces = Vec::<Vec::<u8>>::new();
 
         for (key, value) in torrent_dict.iter() {
             if key == "announce" {
@@ -511,8 +512,19 @@ impl Torrent {
                         let BBytes(v) = value_02 else {
                             continue;
                         };
-                        pieces = v.clone();
 
+                        if v.len() % 20 != 0 {
+                            println!("pieces value length is not a multiple of 20. Dropping it.");
+                            continue;
+                        }
+
+                        let mut start = 0; 
+                        let mut end = 20;
+                        while let Some(next_piece) = v.get(start..end) {
+                            pieces.push(next_piece.to_vec());
+                            start = end;
+                            end += 20;
+                        }
                     }
                 }
             }
@@ -564,16 +576,8 @@ impl Torrent {
 
     fn print_piece_hashes(&self) {
         println!("Piece Hashes:");
-        let n_pieces = self.pieces.len()/20;
-        let mut start = 0;
-        let mut end;
-        for _ in 0..n_pieces {
-            end = start + 20; 
-            let Some(hash_bin) = self.pieces.get(start..end) else {
-                break;
-            };
-            start = end;
-            println!("{}", hex::encode(hash_bin));
+        for piece in self.pieces.iter() {
+            println!("{}", hex::encode(&piece));
         }
     }
 
@@ -595,56 +599,355 @@ impl TorrentClient {
         self.torrent.print();
     }
 
-    fn handle_peers(&self) {
+    fn fetch_peers(&self) -> Option<Vec<(Ipv4Addr, u16)>> {
         let Some(url) = self.prepare_tracker_url() else {
-            return;
+            return None;
         };
         //println!("Url: {}", url);
 
         let Some(body) = self.fetch_response_body(url) else {
-            return;
+            return None;
         };
 
         let (_remaining, body_bvalue) = BValue::decode_value(&body);
         //body_bvalue.print();
 
         let Some(peer_details) = self.extract_peer_details(body_bvalue) else {
-            return;
+            return None;
         };
 
         peer_details.iter().for_each(|(ip, port)| println!("{ip}:{port}"));
+
+        Some(peer_details)
     }
 
-    fn handle_handshake(&self, peer_ip_port: &str) {
+    fn exchange_handshake(&self, peer_ip_port: &str) -> Option<(TcpStream, String)>  {
         //self.print_info();
         //self.handle_peers();
 
         let Some((peer_ip_addr, peer_port)) = self.parse_ip_port(peer_ip_port) else {
-            return;
+            return None;
         };
         //println!("peer IP:port: {peer_ip_addr}:{peer_port}");
 
         let handshake = self.prepare_handshake_msg();
 
-        let Some(mut stream) = self.write_handshake_msg(peer_ip_addr, peer_port, &handshake) else {
-            return;
+        let Some(mut stream) = self.peer_connect(peer_ip_addr, peer_port) else {
+            return None;
         };
+
+        if let Err(write_err) = stream.write_all(&handshake) {
+            println!("Failed to write handshake message to peer: {write_err}");
+            return None;
+        }
 
         let mut peer_handshake:[u8;68] = [0;68];
         if let Err(read_err) = stream.read_exact(&mut peer_handshake) {
             println!("Failed to read peer handshake message: {read_err}");
-            return;
+            return None;
         }
 
         let Some(peer_id) = self.parse_handshake_msg(&peer_handshake) else {
             println!("Couldn't extract peer ID from handshake.");
-            return;
+            return None;
         };
         println!("Peer ID: {peer_id}");
 
+        Some((stream, peer_id))
     }
 
-    fn write_handshake_msg(&self, peer_ip_addr: Ipv4Addr, peer_port: u16, handshake: &[u8]) -> Option<TcpStream> {
+    fn handle_download_piece(&self, _output_filename: &str, piece_index: &str) {
+        let _piece_index = match piece_index.parse::<usize>() {
+            Ok(i) => i,
+            Err(e) => {
+                println!("Piece index {piece_index} is not a valid number: {e}");
+                return;
+            }
+        };
+
+        let Some(peers) =  self.fetch_peers() else {
+            println!("Failed to fetch peers");
+            return;
+        };
+
+        let Some(peer) =  peers.first() else {
+            println!("Peers list is empty");
+            return;
+        };
+
+        let peer_ip_port = format!("{}:{}", peer.0, peer.1);
+
+        let Some((mut stream, _peer_id)) = self.exchange_handshake(&peer_ip_port) else {
+            println!("Failed to exchange handshake message with peer");
+            return;
+        };
+        
+        if self.read_bitfield_msg(&mut stream) == None {
+            println!("Failed to read bitfield message");
+            return;
+        }
+
+        if self.write_interested_msg(&mut stream) == None {
+            println!("Failed to write interested message");
+            return;
+        }
+
+        if self.read_unchoke_msg(&mut stream) == None {
+            println!("Failed to read unchoke message");
+            return;
+        }
+
+        if self.get_all_pieces(&mut stream, piece_index) == None {
+            println!("Failed to write request message");
+            return;
+        }
+    }
+
+    fn read_unchoke_msg(&self, stream: &mut TcpStream) -> Option<()> {
+        let Some((msg_length, msg_type)) = self.read_msg_hdr(stream) else {
+            return None;
+        };
+
+        if msg_type != 1 /* unchoke */ {
+            return None;
+        }
+
+        println!("Read unchoke message: len({msg_length})");
+
+        Some(())
+    }
+
+    fn write_req_msg(&self, stream: &mut TcpStream, index: u32, begin: u32, length: u32) -> Option<()> {
+        let mut req_msg = Vec::<u8>::new();
+        let msg_length = 13_u32;
+        let msg_type = 6_u8;
+
+        /*
+        let index:u64 = index as u64;
+        let begin:u64 = begin as u64;
+        */
+
+        println!("Req msg: msg-length: {msg_length}, msg-type: {msg_type}, index: {index}, begin: {begin}, length: {length}");
+
+        let _ = req_msg.write(&msg_length.to_be_bytes());
+        println!("Req msg length: {}, {msg_length}", req_msg.len());
+        let _ = req_msg.write(&msg_type.to_be_bytes());
+        println!("Req msg length: {}, {msg_type}", req_msg.len());
+        let _ = req_msg.write(&index.to_be_bytes());
+        println!("Req msg length: {}, {index}", req_msg.len());
+        let _ = req_msg.write(&begin.to_be_bytes());
+        println!("Req msg length: {}, {begin}", req_msg.len());
+        let _ = req_msg.write(&length.to_be_bytes());
+        println!("Req msg length: {}, {length}", req_msg.len());
+
+        println!("msg-len: {msg_length}, type: {msg_type}, index: {index}, begin: {begin}, length: {length}");
+
+        if let Err(e) = stream.write_all(&req_msg) {
+            println!("Failed to write request message: {e}");
+            return None;
+        }
+        println!("Wrote req msg");
+
+        Some(())
+    }
+
+    fn read_piece_msg(&self, stream: &mut TcpStream) -> Option<()> {
+        println!("Waiting for piece msg...");
+        let Some((msg_length, msg_type)) = self.read_msg_hdr(stream) else {
+            println!("Failed to read msg header");
+            return None;
+        };
+
+        println!("Piece msg: msg-length: {msg_length}, msg-type: {msg_type}");
+
+
+        Some(())
+    }
+
+    fn get_all_pieces(&self, stream: &mut TcpStream, piece_index: &str) -> Option<()> {
+
+        let piece_index = match piece_index.parse::<u32> () {
+            Ok(i)  => i,
+            Err(e) => {
+                println!("Failed to parse {piece_index} as piece_index: {e}");
+                return None;
+            }
+        };
+
+        let mut begin_length_pairs = Vec::new();
+
+        let mut start = 0_u32;
+        let block_size:u32 = 16*1024;
+        let mut end = block_size;
+        let piece_length = self.torrent.piece_length as u32;
+
+        while end  <= piece_length {
+            begin_length_pairs.push((start, block_size));
+            start = end;
+            end += block_size;
+        }
+        if end > piece_length {
+            end = end - block_size;
+        }
+        println!("End: {end}, piece_length: {piece_length}");
+
+        if end < piece_length {
+            let remaining = piece_length - end;
+            start = end;
+            println!("Here");
+            println!("start={start}, len={remaining}");
+            begin_length_pairs.push((start, remaining));
+        }
+
+        println!("{:?}", begin_length_pairs);
+
+        for (begin, length) in begin_length_pairs.iter() {
+            println!("req msg: begin: {begin}, length: {length}");
+            self.write_req_msg(stream, piece_index as u32, *begin, *length);
+            break;
+            /*
+            if None == self.read_piece_msg(stream) {
+                break;
+            }
+            */
+        }
+
+        for _ in begin_length_pairs {
+            if None == self.read_piece_msg(stream) {
+                println!("Failed to read piece msg");
+                break;
+            }
+            break;
+
+        }
+
+
+
+
+        /*
+
+        let mut start = 0_u32;
+        let block_size:u32 = 16*1024;
+        let mut end = block_size;
+
+        let msg_length_bytes = 12_u32.to_be_bytes();
+        let msg_type_bytes = 6_u8.to_be_bytes();
+        let index_bytes = (piece_index as u32).to_be_bytes();
+        let length_bytes = block_size.to_be_bytes();
+
+        while (end as i64) < self.torrent.piece_length {
+
+            let begin_bytes = start.to_be_bytes();
+
+            if self.write_request_msg_02(stream, &msg_length_bytes, &msg_type_bytes, 
+                &index_bytes, &begin_bytes, &length_bytes) == None {
+                println!("Failed to write request message to stream.");
+                return None;
+            }
+
+            println!("start={start}, end={end}");
+            start = end;
+            end += block_size;
+        }
+        end = end - block_size;
+
+        if (end as i64) < self.torrent.piece_length {
+            start = end;
+
+            let begin_bytes = start.to_be_bytes();
+
+            if self.write_request_msg_02(stream, &msg_length_bytes, &msg_type_bytes, 
+                &index_bytes, &begin_bytes, &length_bytes) == None {
+                println!("Failed to write request message to stream.");
+                return None;
+            }
+
+            end = self.torrent.piece_length as u32;
+            println!("Remaining: start={start}, end={end}");
+        }
+        println!("Piece-length: {}", self.torrent.piece_length);
+        */
+
+        Some(())
+    }
+
+    fn read_msg_hdr(&self, stream: &mut TcpStream) -> Option<(u32, u8)> {
+        let mut msg_length_bytes = [0_u8;4];
+        if let Err(e) = stream.read_exact(&mut msg_length_bytes) {
+            println!("Failed to read msg length for msg header: {e}, {:?}", msg_length_bytes);
+            let mut buf = Vec::<u8>::new();
+            let sz_res = stream.read(&mut buf);
+            println!("sz_res: {sz_res:?}, buf: {buf:?}");
+            return None;
+        }
+        let msg_length = u32::from_be_bytes(msg_length_bytes);
+
+        let mut msg_type = [0_u8;1];
+        if let Err(e) = stream.read_exact(&mut msg_type) {
+            println!("Failed to read msg type for bitfield message: {e}");
+            return None;
+        }
+        let msg_type = u8::from_be_bytes(msg_type);
+
+        Some((msg_length, msg_type))
+    }
+
+    fn read_bitfield_msg(&self, stream: &mut TcpStream) -> Option<Vec<u8>> {
+        let Some((msg_length, msg_type)) = self.read_msg_hdr(stream) else {
+            println!("Failed to read message header");
+            return None;
+        };
+
+        println!("Bitfields message length: {msg_length}, msg_type: {msg_type}");
+        println!("n-pieces needed: {}", self.torrent.pieces.len());
+
+        if 5 != msg_type {
+            println!("Got a message of type {msg_type} while waiting for a bitfield message");
+            return None;
+        }
+
+        let payload_length = msg_length - 1;
+        let mut n_available_pieces = 0;
+        let mut bitfields = Vec::<u8>::new();
+        for _ in 0..payload_length {
+            let mut msg = [0_u8; 1];
+            if let Err(e) = stream.read_exact(&mut msg) {
+                println!("Failed to read payload for bitfield message: {e}");
+                return None;
+            }
+            n_available_pieces += msg[0].count_ones();
+            bitfields.push(msg[0]);
+        }
+        println!("n_available_pieces: {}", n_available_pieces);
+
+        if n_available_pieces != self.torrent.pieces.len() as u32 {
+            println!("Available pieces not equal to needed pieces. Returning.");
+            return None;
+        }
+
+        println!("Read bitfields message");
+        Some(bitfields)
+    }
+
+    fn write_interested_msg(&self, stream: &mut TcpStream) -> Option<()> {
+        let len = 2_u32;
+        let len_bytes = len.to_be_bytes();
+        let type_bytes = 2_u8.to_be_bytes(); /* Interested */
+        if let Err(e) = stream.write_all(&len_bytes) {
+            println!("Failed to len of unchoke msg: {e}. Returning");
+            return None;
+        }
+
+        if let Err(e) = stream.write_all(&type_bytes) {
+            println!("Failed to type of unchoke msg: {e}. Returning.");
+            return None;
+        }
+        println!("Wrote interested message. len={len}");
+
+        Some(())
+    }
+
+    fn peer_connect(&self, peer_ip_addr: Ipv4Addr, peer_port: u16) -> Option<TcpStream> {
         let mut s_addr_iter = match (peer_ip_addr, peer_port).to_socket_addrs() {
             Ok(s_addr) => s_addr,
             Err(e) => {
@@ -658,18 +961,13 @@ impl TorrentClient {
             return None;
         };
 
-        let mut stream = match TcpStream::connect(sock_addr) {
+        let stream = match TcpStream::connect(sock_addr) {
             Ok(stream) => stream,
             Err(e) =>{
                 println!("Failed to connect to {peer_ip_addr}:{peer_port}: {e}");
                 return None;
             }
         };
-
-        if let Err(write_err) = stream.write_all(&handshake) {
-            println!("Failed to write handshake message to peer: {write_err}");
-            return None;
-        }
 
         Some(stream)
     }
@@ -848,7 +1146,7 @@ impl TorrentClient {
             .append_pair("uploaded", "0")
             .append_pair("downloaded", "0")
             .append_pair("left", &self.torrent.length.to_string())
-            .append_pair("compact", "1");
+            .append_pair("compact", "1"); /* https://www.bittorrent.org/beps/bep_0023.html */
 
         Some(url)
     }
@@ -875,6 +1173,7 @@ impl TorrentClient {
     }
 
     fn extract_peer_details(&self, body_bvalue: BValue) -> Option<Vec<(Ipv4Addr, u16)>> {
+        /* Compact form: https://www.bittorrent.org/beps/bep_0023.html */
         let BDict((body_dict, _done)) = body_bvalue else {
             println!("Body is not a bencoded dictionary. Returning.");
             return None;
@@ -922,7 +1221,12 @@ fn main() {
 
     if command == "decode" {
         handle_decode(&args[2]);
-    } else if command == "info" {
+        return;
+    }
+
+
+
+    if command == "info" {
         let Some(torrent) = Torrent::new(&args[2]) else {
             return;
         };
@@ -937,9 +1241,9 @@ fn main() {
 
         let torrent_client = TorrentClient {torrent};
 
-        torrent_client.handle_peers();
+        torrent_client.fetch_peers();
     } else if command == "handshake" {
-        if args.len() < 3 {
+        if args.len() < 4 {
             println!("Too few arguments. Exiting.");
             return;
         }
@@ -950,7 +1254,21 @@ fn main() {
 
         let torrent_client = TorrentClient {torrent};
 
-        torrent_client.handle_handshake(&args[3]);
+        torrent_client.exchange_handshake(&args[3]);
+    } else if command == "download_piece" {
+        if args.len() < 6 {
+            println!("Too few arguments. Exiting.");
+            return;
+        }
+
+        let Some(torrent) = Torrent::new(&args[4]) else {
+            return;
+        };
+
+        let torrent_client = TorrentClient {torrent};
+
+        torrent_client.handle_download_piece(&args[3], &args[5]);
+
     } else {
         println!("unknown command: {}", args[1])
     }
