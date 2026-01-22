@@ -1098,22 +1098,38 @@ impl TorrentClient {
     }
 
     fn handle_download_piece(&self, output_filename: &str, piece_index: u32) {
-        let Some(piece) = self.handle_download_piece_02(output_filename, piece_index) else {
+        let Some(piece) = self.handle_download_piece_02(piece_index) else {
             println!("Failed to get the piece for index {piece_index}");
             return;
         };
 
-        if self.write_piece(&piece, output_filename).is_none() {
+        let append = false;
+        if self.write_piece(&piece, output_filename, append).is_none() {
             println!("Failed to write piece to output file");
             return;
         }
     }
 
-    fn handle_download(&self, _output_filename: &str) {
-        
+    fn handle_download(&self, output_filename: &str) -> Option<()> {
+        let Some(mut stream) = self.prepare_for_download() else {
+            return None;
+        };
+
+        let n_pieces = self.torrent.pieces.len();
+        for piece_index in 0..n_pieces {
+            let Some(piece) = self.get_piece(&mut stream, piece_index as u32) else {
+            //let Some(piece) = self.handle_download_piece_02(i as u32) else {
+                println!("Failed to download piece-{}", piece_index);
+                return None;
+            };
+            println!("Downloaded piece-{piece_index}, len: {}", piece.len());
+            self.write_piece(&piece, output_filename, true);
+        }
+
+        Some(())
     }
 
-    fn handle_download_piece_02(&self, output_file: &str, piece_index: u32) -> Option<Vec<u8>> {
+    fn prepare_for_download(&self) -> Option<TcpStream> {
         let Some(peers) =  self.fetch_peers() else {
             println!("Failed to fetch peers");
             return None;
@@ -1152,10 +1168,21 @@ impl TorrentClient {
             return None;
         }
 
+        Some(stream)
+    }
+
+    fn handle_download_piece_02(&self, piece_index: u32) -> Option<Vec<u8>> {
+        let Some(mut stream) = self.prepare_for_download() else {
+            return None;
+        };
+
         self.get_piece(&mut stream, piece_index)
     }
 
-    fn write_piece(&self, piece: &Vec<u8>, output_filename: &str) -> Option<()> {
+    fn write_piece(&self, piece: &Vec<u8>, output_filename: &str, append: bool) -> Option<()> {
+        /* TODO: create file separately. Don't open file for each append. Use same handle.
+         * Handle case where file may already exist.
+         */
         //println!("Output_filename: {output_filename}");
         let Some(parent_dir) = Path::new(output_filename).parent() else {
             println!("Failed to get parent directory of {output_filename}");
@@ -1177,6 +1204,7 @@ impl TorrentClient {
         let mut f = match OpenOptions::new()
                                 .create(true)
                                 .write(true)
+                                .append(append)
                                 .open(output_filename) {
             Ok(f) => f,
             Err(e) => {
