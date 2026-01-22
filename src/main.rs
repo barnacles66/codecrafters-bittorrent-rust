@@ -1098,56 +1098,64 @@ impl TorrentClient {
     }
 
     fn handle_download_piece(&self, output_filename: &str, piece_index: u32) {
+        let Some(piece) = self.handle_download_piece_02(output_filename, piece_index) else {
+            println!("Failed to get the piece for index {piece_index}");
+            return;
+        };
+
+        if self.write_piece(&piece, output_filename).is_none() {
+            println!("Failed to write piece to output file");
+            return;
+        }
+    }
+
+    fn handle_download(&self, _output_filename: &str) {
+        
+    }
+
+    fn handle_download_piece_02(&self, output_file: &str, piece_index: u32) -> Option<Vec<u8>> {
         let Some(peers) =  self.fetch_peers() else {
             println!("Failed to fetch peers");
-            return;
+            return None;
         };
 
         let Some(peer) =  peers.first() else {
             println!("Peers list is empty");
-            return;
+            return None;
         };
 
         let peer_ip_port = format!("{}:{}", peer.0, peer.1);
 
         let Some((mut stream, _peer_handshake)) = self.exchange_handshake(&peer_ip_port) else {
             println!("Failed to exchange handshake message with peer");
-            return;
+            return None;
         };
         println!("Exchanged handshakes");
         
         let Some(bitfield) = Bitfields::from_stream(&mut stream) else {
             println!("Failed to read bitfield message");
-            return;
+            return None;
         };
 
         if bitfield.count() != (self.torrent.pieces.len() as u32) {
             println!("All pieces aren't availabe with the peer. Returning.");
-            return;
+            return None;
         }
 
         if self.write_interested_msg(&mut stream) == None {
             println!("Failed to write interested message");
-            return;
+            return None;
         }
 
         if self.read_unchoke_msg(&mut stream).is_none() {
             println!("Failed to read unchoke message");
-            return;
+            return None;
         }
 
-        let Some(piece) = self.get_piece(&mut stream, piece_index) else {
-            println!("Failed to get the piece for index {piece_index}");
-            return;
-        };
-
-        if self.write_piece(piece, output_filename).is_none() {
-            println!("Failed to write piece to output file");
-            return;
-        }
+        self.get_piece(&mut stream, piece_index)
     }
 
-    fn write_piece(&self, piece: Vec<u8>, output_filename: &str) -> Option<()> {
+    fn write_piece(&self, piece: &Vec<u8>, output_filename: &str) -> Option<()> {
         //println!("Output_filename: {output_filename}");
         let Some(parent_dir) = Path::new(output_filename).parent() else {
             println!("Failed to get parent directory of {output_filename}");
@@ -1530,6 +1538,9 @@ enum Commands {
     ///Download one piece of the file
     #[command(name="download_piece")]
     DownloadPiece(DownloadPieceArgs),
+
+    ///Download the whole file
+    Download(DownloadArgs),
 }
 
 #[derive(Args, Debug)]
@@ -1571,6 +1582,16 @@ struct DownloadPieceArgs {
 
     ///Piece index
     piece_index: u32,
+}
+
+#[derive(Args, Debug)]
+struct DownloadArgs {
+    #[arg(short = 'o', long)]
+    ///Output filename
+    output_filename: String,
+
+    ///Torrent file
+    file_name: String,
 }
 
 
@@ -1630,74 +1651,19 @@ fn main() {
 
             torrent_client.handle_download_piece(&args.output_filename, args.piece_index);
 
+        },
+        Commands::Download(args) => {
+            let Some(torrent) = Torrent::new(&args.file_name) else {
+                return;
+            };
+
+            let torrent_client = TorrentClient {torrent};
+
+            torrent_client.handle_download(&args.output_filename);
+
         }
 
     }
-
-
-    /*
-
-    let args: Vec<String> = env::args().collect();
-
-    if args.len() < 3 {
-        println!("Too few arguments. Exiting.");
-        return;
-    }
-
-    let command = &args[1];
-
-    if command == "decode" {
-        handle_decode(&args[2]);
-        return;
-    }
-
-    if command == "info" {
-        let Some(torrent) = Torrent::new(&args[2]) else {
-            return;
-        };
-
-        let torrent_client = TorrentClient {torrent};
-
-        torrent_client.print_info();
-    } else if command == "peers" {
-        let Some(torrent) = Torrent::new(&args[2]) else {
-            return;
-        };
-
-        let torrent_client = TorrentClient {torrent};
-
-        torrent_client.fetch_peers();
-    } else if command == "handshake" {
-        if args.len() < 4 {
-            println!("Too few arguments. Exiting.");
-            return;
-        }
-
-        let Some(torrent) = Torrent::new(&args[2]) else {
-            return;
-        };
-
-        let torrent_client = TorrentClient {torrent};
-
-        torrent_client.exchange_handshake(&args[3]);
-    } else if command == "download_piece" {
-        if args.len() < 6 {
-            println!("Too few arguments. Exiting.");
-            return;
-        }
-
-        let Some(torrent) = Torrent::new(&args[4]) else {
-            return;
-        };
-
-        let torrent_client = TorrentClient {torrent};
-
-        torrent_client.handle_download_piece(&args[3], &args[5]);
-
-    } else {
-        println!("unknown command: {}", args[1])
-    }
-    */
 }
 
 #[test]
