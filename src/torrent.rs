@@ -9,6 +9,10 @@ use std::fs::OpenOptions;
 
 use std::io::prelude::*;
 
+use url::Url;
+
+use std::borrow::Cow;
+
 pub struct Torrent {
     pub tracker_url: String,
     pub piece_length: i64,
@@ -101,6 +105,52 @@ impl Torrent {
             full_file,
             decoded: value,
         })
+    }
+
+    pub fn from_uri(magnet_uri: &str) -> Option<Torrent> {
+        let url = match Url::parse(magnet_uri) {
+            Ok(url) => url,
+            Err(e) => {
+                println!("Failed to parse url: {magnet_uri}: {e}");
+                return None; 
+            }
+        };
+
+        let mut tracker = Cow::from("");
+        let mut info_hash_str = Cow::from("");
+        for (k, v) in url.query_pairs() {
+            if k == "tr" {
+                tracker = v.to_owned();
+            } else if k == "xt" {
+                info_hash_str = match v.strip_prefix("urn:btih:") {
+                    Some(s) => Cow::from(s.to_string()),
+                    None => Cow::from(""), 
+                };
+            }
+        }
+
+        if tracker == "" || info_hash_str == "" {
+            return None;
+        }
+
+        let info_hash = match hex::decode(&*info_hash_str) {
+            Ok(h) => h,
+            Err(e) => {
+                println!("Failed to decode hash value in URI: {e}");
+                return None;
+            }
+        };
+
+        Some(Self {
+            tracker_url: tracker.to_string(),
+            piece_length: 0,
+            length: 0,
+            info_hash,
+            pieces: Vec::new(),
+            full_file: Vec::new(),
+            decoded: BValue::BNoValue,
+        })
+
     }
 
     pub fn read_torrent_file(torrent_file: &str) -> Option<Vec<u8>> {

@@ -60,13 +60,15 @@ impl ReadInt for TcpStream {}
 pub struct Handshake {
     info_hash: Vec<u8>,
     peer_id: Vec<u8>,
+    extensions: bool,
 }
 
 impl Handshake {
-    fn new(info_hash: &Vec<u8>) -> Self {
+    fn new(info_hash: &Vec<u8>, extensions: bool) -> Self {
         Self {
             info_hash: info_hash.clone(),
             peer_id: "01234567890123456789".as_bytes().to_vec(),
+            extensions
         }
     }
 
@@ -79,7 +81,10 @@ impl Handshake {
         let protocol = "BitTorrent protocol";
         let _ = handshake.write(protocol.as_bytes());
 
-        let reserved:[u8;8] = [0;8];
+        let mut reserved:[u8;8] = [0;8];
+        if self.extensions {
+            reserved[2] = 32;
+        }
         let _ = handshake.write(&reserved);
 
         let _ = handshake.write(&self.info_hash);
@@ -152,6 +157,7 @@ impl Handshake {
         Some(Self {
             info_hash: info_hash_bytes.to_vec(),
             peer_id: peer_id_bytes.to_vec(),
+            extensions: false,
         })
     }
 }
@@ -504,7 +510,7 @@ impl TorrentClient {
         };
         //println!("peer IP:port: {peer_ip_addr}:{peer_port}");
 
-        let handshake = Handshake::new(&self.torrent.info_hash);
+        let handshake = Handshake::new(&self.torrent.info_hash, false);
 
         let Some(mut stream) = self.peer_connect(peer_ip_addr, peer_port) else {
             return None;
