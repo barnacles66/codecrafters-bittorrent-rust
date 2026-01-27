@@ -36,9 +36,18 @@ fn handle_magnet_handshake(link: &String) {
 
     let torrent_client = TorrentClient{torrent};
 
-    torrent_client.send_extension_message();
+    torrent_client.exchange_ext_hshake();
 }
 
+fn handle_magnet_info(link: &String) {
+    let Some(torrent) = Torrent::from_uri(&link) else {
+        return;
+    };
+
+    let torrent_client = TorrentClient{torrent};
+
+    torrent_client.send_ext_request();
+}
 #[derive(Parser)]
 #[command(name = "MyTorrentClient")]
 #[command(version = "0.1")]
@@ -60,7 +69,7 @@ enum Commands {
     Info(InfoArgs),
 
     ///Print out a list of peers 
-    Peers(PeersArgs),
+    Peers(InfoArgs),
 
     ///Print PeerID fetched during a handshake
     Handshake(HandshakeArgs),
@@ -78,7 +87,11 @@ enum Commands {
 
     ///Print PeerID fetched during a handshake using a Magnet URI
     #[command(name="magnet_handshake")]
-    MagnetHandshake(MagnetHandshakeArgs),
+    MagnetHandshake(MagnetParseArgs),
+
+    ///Print torrent info starting from a Magnet URI 
+    #[command(name="magnet_info")]
+    MagnetInfo(MagnetParseArgs),
 }
 
 #[derive(Args, Debug)]
@@ -93,11 +106,13 @@ struct InfoArgs {
     file_name: String,
 }
 
+/*
 #[derive(Args, Debug)]
 struct PeersArgs {
     ///Torrent file
     file_name: String,
 }
+*/
 
 #[derive(Args, Debug)]
 struct HandshakeArgs {
@@ -137,11 +152,13 @@ struct MagnetParseArgs {
     link: String,
 }
 
+/*
 #[derive(Args, Debug)]
 struct MagnetHandshakeArgs {
     ///Magnet link
     link: String,
 }
+*/
 
 fn main() {
     let cli = match Cli::try_parse() {
@@ -212,6 +229,7 @@ fn main() {
         },
         Commands::MagnetParse(args) => handle_magnet_parse(&args.link),
         Commands::MagnetHandshake(args) => handle_magnet_handshake(&args.link),
+        Commands::MagnetInfo(args) => handle_magnet_info(&args.link),
 
     }
 }

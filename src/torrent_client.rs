@@ -416,111 +416,42 @@ impl Piece {
             begin,
             block: piece_slice.to_vec(),
         })
-
-        /*
-        let mut handshake = [0;12];
-        if let Err(read_err) = stream.read_exact(&mut handshake) {
-            println!("Failed to read peer handshake message: {read_err}");
-            return None;
-        }
-
-        let mut start = 0;
-        let mut end = 0;
-
-        end += 1;
-        let Some(len_slice) = handshake.get(start..end) else {
-            return None;
-        };
-        if len_slice.is_empty() {
-            return None;
-        }
-        let len = len_slice[0];
-        if len != 19 {
-            return None;
-        }
-
-        start = end;
-        end += 19;
-        let Some(proto_name) = handshake.get(start..end) else {
-            println!("Failed to get protocol name in handshake");
-            return None;
-        };
-        let proto_str = match str::from_utf8(proto_name){
-            Ok(p) => p,
-            Err(e) => {
-                println!("Protocol name is not utf8: {e}");
-                return None;
-            }
-        };
-        if proto_str != "BitTorrent protocol" {
-            println!("Protocol name in handshake is wrong");
-            return None;
-        }
-        */
-        //println!("Protocol name: {proto_str}");
-
-        /* reserved bytes */
-        /*
-        end += 8;
-
-        start = end;
-        end += 20;
-        let Some(info_hash_bytes) = handshake.get(start..end) else {
-            println!("Failed to get info hash in handshake");
-            return None;
-        };
-
-        start = end;
-        end += 20;
-        let Some(peer_id_bytes) = handshake.get(start..end) else {
-            println!("Failed to get peer-id in handshake");
-            return None;
-        };
-
-
-        Some(Self {
-            info_hash: info_hash_bytes.to_vec(),
-            peer_id: peer_id_bytes.to_vec(),
-        })
-
-
-        None
-        */
+        
     }
 }
 
-pub struct Extension {
+pub struct ExtMsg {
     header: MsgHeader,
-    extension_msg_id: u8,
-    supported: BValue,
+    ext_msg_id: u8,
+    payload: BValue,
 }
 
-impl Extension {
-    pub fn new() -> Self {
+impl ExtMsg {
+    pub fn new(payload: &str, id: u8) -> Self {
 
-        let hshake_str = "d1:md11:ut_metadatai99eee";
-        let (remaining, supported) = BValue::decode_dict(hshake_str.as_bytes());
+        let hshake_str = payload;
+        let (remaining, payload) = BValue::decode_dict(hshake_str.as_bytes());
         assert!(remaining.is_empty());
-        assert!(supported.is_dict());
+        assert!(payload.is_dict());
        
         let header = MsgHeader::new(1 + 1 + hshake_str.len() as u32, 20);
         Self {
             header,
-            extension_msg_id: 0,
-            supported
+            ext_msg_id: id,
+            payload
         }
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut extension = Vec::<u8>::new();
         let _ = extension.write(&self.header.to_bytes());
-        let _ = extension.write(&self.extension_msg_id.to_be_bytes());
-        BValue::encode_value(&self.supported, &mut extension);
+        let _ = extension.write(&self.ext_msg_id.to_be_bytes());
+        BValue::encode_value(&self.payload, &mut extension);
 
         extension
     }
 
-    pub fn from_stream(stream: &mut TcpStream) -> Option<Extension> {
+    pub fn from_stream(stream: &mut TcpStream) -> Option<ExtMsg> {
         let Some(header) = MsgHeader::from_stream(stream) else {
             println!("Failed to read msg header for Extension");
             return None;
@@ -541,7 +472,7 @@ impl Extension {
             return None;
         }
 
-        let (_remaining, supported) = BValue::decode_value(&buf);
+        let (_remaining, payload) = BValue::decode_value(&buf);
         //println!("Remaining bytes: {}", remaining.len());
         //supported.print();
 
@@ -549,15 +480,46 @@ impl Extension {
 
         //println!("Header len: {}, type: {}", header.length, header.msg_type);
 
-        Some(Extension {
+        Some(ExtMsg {
             header,
-            extension_msg_id,
-            supported
+            ext_msg_id: extension_msg_id,
+            payload
         })
     }
 
-    fn metadata_id(&self) -> Option<i64> {
-        let Some(m_dict) = self.supported.get_dict("m") else {
+
+}
+
+pub struct ExtHandshake {
+    ext_msg: ExtMsg,
+    /*
+    header: MsgHeader,
+    ext_msg_id: u8,
+    supported: BValue,
+    */
+}
+
+impl ExtHandshake {
+    pub fn new() -> Self {
+        let ext_msg = ExtMsg::new("d1:md11:ut_metadatai99eee", 0_u8);
+
+        Self {ext_msg}
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.ext_msg.to_bytes()
+    }
+
+    pub fn from_stream(stream: &mut TcpStream) -> Option<ExtHandshake> {
+        let Some(ext_msg) = ExtMsg::from_stream(stream) else {
+            return None;
+        };
+
+        Some(Self {ext_msg})
+    }
+
+    fn metadata_id(&self) -> Option<u8> {
+        let Some(m_dict) = self.ext_msg.payload.get_dict("m") else {
             return None;
         };
         match m_dict {
@@ -571,7 +533,11 @@ impl Extension {
                         return None;
                     };
 
-                    return Some(id);
+                    if id < 0 || id > 255 {
+                        return None;
+                    }
+
+                    return Some(id as u8);
                     //println!("Peer Metadata Extension ID: {id}");
                 }
 
@@ -581,6 +547,42 @@ impl Extension {
 
         None
 
+    }
+}
+
+pub struct ExtRequest {
+    ext_msg: ExtMsg,
+}
+
+impl ExtRequest {
+    fn new(ext_msg_id: u8) -> Self {
+        let ext_msg = ExtMsg::new("d8:msg_typei0e5:piecei0ee", ext_msg_id);
+        Self {ext_msg}
+        /*
+        let ext_rq_str = ;
+        let (remaining, metadata) = BValue::decode_dict(ext_rq_str.as_bytes());
+        assert!(remaining.is_empty());
+        assert!(metadata.is_dict());
+       
+        let header = MsgHeader::new(1 + 1 + ext_rq_str.len() as u32, 20);
+        Self {
+            header,
+            ext_msg_id,
+            metadata
+        }
+        */
+    }
+
+    fn to_bytes(&self) -> Vec<u8> {
+        self.ext_msg.to_bytes()
+    }
+
+    fn from_stream(stream: &mut TcpStream) -> Option<ExtRequest> {
+        let Some(ext_msg) = ExtMsg::from_stream(stream) else {
+            return None;
+        };
+
+        Some(Self{ext_msg})
     }
 }
 
@@ -707,36 +709,54 @@ impl TorrentClient {
         Some((stream, peer_handshake, bitfield))
     }
 
-    pub fn send_extension_message(&self) {
+    pub fn exchange_ext_hshake(&self) -> Option<(TcpStream, ExtHandshake)> {
         let extensions = true;
         let Some((mut stream, peer_handshake, _bitfield)) = self.till_bitfield_message(extensions) else {
             println!("Failed to exchange bitfield message");
-            return;
+            return None;
         };
 
         if !peer_handshake.extensions {
             println!("Peer doesn't support extensions");
-            return;
+            return None;
         }
 
-        let extension = Extension::new();
+        let extension = ExtHandshake::new();
         if let Err(e)  = stream.write_all(&extension.to_bytes()) {
             println!("Failed to write extension message: {e}");
-            return;
+            return None;
         }
 
-        let Some(peer_extension) = Extension::from_stream(&mut stream) else {
+        let Some(peer_extension) = ExtHandshake::from_stream(&mut stream) else {
             println!("Failed to read extension message");
-            return;
+            return None;
         };
 
         let Some(id) = peer_extension.metadata_id() else {
             println!("Failed to get metadata ID.");
-            return;
+            return None;
         };
 
         println!("Peer Metadata Extension ID: {id}");
 
+        Some((stream, peer_extension))
+    }
+
+    pub fn send_ext_request(&self) {
+        let Some((mut stream, ext_hshake)) = self.exchange_ext_hshake() else {
+            return;
+        };
+
+        let Some(id) = ext_hshake.metadata_id() else {
+            return;
+        };
+
+        let ext_rq = ExtRequest::new(id);
+
+        if let Err(e) = stream.write_all(&ext_rq.to_bytes()) {
+            println!("Failed to send extension request: {e}");
+            return;
+        }
     }
 
     fn prepare_for_download(&self) -> Option<TcpStream> {
