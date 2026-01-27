@@ -16,7 +16,7 @@ use bytes::Bytes;
 
 use crate::BValue;
 use crate::BValueMethods;
-use crate::BValue::{BBytes, BDict};
+use crate::BValue::{BBytes, BDict, BInt};
 
 use std::io::prelude::*;
 
@@ -318,6 +318,10 @@ impl MsgHeader {
         })
 
     }
+
+    fn print(&self) {
+        println!("Header: len:{}, type:{}", self.length, self.msg_type);
+    }
 }
 
 struct Request {
@@ -521,24 +525,62 @@ impl Extension {
             println!("Failed to read msg header for Extension");
             return None;
         };
+        //header.print();
 
-        let Some(_extension_msg_id) = stream.read_u8() else {
+        let Some(extension_msg_id) = stream.read_u8() else {
             println!("Failed to read Extension Msg ID for Extension");
             return None;
         };
+        //println!("Ext msg id: {extension_msg_id}");
 
-        let mut buf = Vec::<u8>::new();
-        buf.resize((header.length - 1) as usize , 0);
+        let mut buf = vec![0_u8; (header.length - 2) as usize];
+
+        //let mut buf = [0;40];
         if let Err(e) = stream.read_exact(&mut buf) {
             println!("Failed to read payload for Extension message: {e}");
             return None;
         }
 
-        println!("payload: {buf:?}");
+        let (_remaining, supported) = BValue::decode_value(&buf);
+        //println!("Remaining bytes: {}", remaining.len());
+        //supported.print();
 
-        println!("Header len: {}, type: {}", header.length, header.msg_type);
+        //println!("Extension payload: {buf:?}");
+
+        //println!("Header len: {}, type: {}", header.length, header.msg_type);
+
+        Some(Extension {
+            header,
+            extension_msg_id,
+            supported
+        })
+    }
+
+    fn metadata_id(&self) -> Option<i64> {
+        let Some(m_dict) = self.supported.get_dict("m") else {
+            return None;
+        };
+        match m_dict {
+            BDict((kv, _completed)) => {
+                for (k,v) in kv {
+                    if k != "ut_metadata" {
+                        continue;
+                    }
+
+                    let BInt(id) = v else {
+                        return None;
+                    };
+
+                    return Some(id);
+                    //println!("Peer Metadata Extension ID: {id}");
+                }
+
+            },
+            _ => {return None;}
+        }
 
         None
+
     }
 }
 
@@ -683,11 +725,17 @@ impl TorrentClient {
             return;
         }
 
-        let Some(_peer_extension) = Extension::from_stream(&mut stream) else {
+        let Some(peer_extension) = Extension::from_stream(&mut stream) else {
             println!("Failed to read extension message");
             return;
         };
 
+        let Some(id) = peer_extension.metadata_id() else {
+            println!("Failed to get metadata ID.");
+            return;
+        };
+
+        println!("Peer Metadata Extension ID: {id}");
 
     }
 
