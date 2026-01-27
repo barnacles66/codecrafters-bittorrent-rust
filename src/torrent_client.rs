@@ -58,9 +58,9 @@ trait ReadInt: std::io::Read {
 impl ReadInt for TcpStream {}
 
 pub struct Handshake {
-    info_hash: Vec<u8>,
-    peer_id: Vec<u8>,
-    extensions: bool,
+    pub info_hash: Vec<u8>,
+    pub peer_id: Vec<u8>,
+    pub extensions: bool,
 }
 
 impl Handshake {
@@ -137,7 +137,23 @@ impl Handshake {
         //println!("Protocol name: {proto_str}");
 
         /* reserved bytes */
+        start = end;
         end += 8;
+        let Some(reserved) = handshake.get(start..end) else {
+            println!("Failed to get reserved bytes in handshake");
+            return None;
+        };
+
+        let Some(extensions_byte) = reserved.get(5) else {
+            println!("Failed to get extensions from the reserved bytes: reserved-len={}.", 
+                reserved.len());
+            return None;
+        };
+        let mut extensions = false;
+        if *extensions_byte == 16 {
+            extensions = true;
+        }
+
 
         start = end;
         end += 20;
@@ -157,12 +173,12 @@ impl Handshake {
         Some(Self {
             info_hash: info_hash_bytes.to_vec(),
             peer_id: peer_id_bytes.to_vec(),
-            extensions: false,
+            extensions
         })
     }
 }
 
-struct Bitfields {
+pub struct Bitfields {
     header: MsgHeader,
     bitfields: Vec<u8>,
 }
@@ -469,6 +485,53 @@ impl Piece {
     }
 }
 
+pub struct Extension {
+    header: MsgHeader,
+    extension_msg_id: u8,
+    supported: BValue,
+}
+
+impl Extension {
+    pub fn new() -> Self {
+
+        let hshake_str = "d1:md11:ut_metadatai99eee";
+        let (remaining, supported) = BValue::decode_dict(hshake_str.as_bytes());
+        assert!(remaining.is_empty());
+        assert!(supported.is_dict());
+       
+        let header = MsgHeader::new(1 + 1 + hshake_str.len() as u32, 20);
+        Self {
+            header,
+            extension_msg_id: 0,
+            supported
+        }
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut extension = Vec::<u8>::new();
+        let _ = extension.write(&self.header.to_bytes());
+        let _ = extension.write(&self.extension_msg_id.to_be_bytes());
+        BValue::encode_value(&self.supported, &mut extension);
+
+        extension
+    }
+
+    pub fn from_stream(stream: &mut TcpStream) -> Option<Extension> {
+        let Some(header) = MsgHeader::from_stream(stream) else {
+            println!("Failed to read msg header for Extension");
+            return None;
+        };
+
+        let Some(_extension_msg_id) = stream.read_u8() else {
+            println!("Failed to read Extension Msg ID for Extension");
+            return None;
+        };
+
+        println!("Header len: {}, type: {}", header.length, header.msg_type);
+
+        None
+    }
+}
 
 pub struct TorrentClient {
     pub torrent: Torrent,
@@ -526,6 +589,7 @@ impl TorrentClient {
         };
 
         println!("Peer ID: {}", hex::encode(&peer_handshake.peer_id));
+        println!("Extensions: {}", peer_handshake.extensions);
 
         Some((stream, peer_handshake))
     }
@@ -576,27 +640,47 @@ impl TorrentClient {
         let peer_ip_port = format!("{}:{}", peer.0, peer.1);
 
         self.exchange_handshake(&peer_ip_port, extensions)
+    }
 
-            /*
-        let Some((mut stream, _peer_handshake)) = self.exchange_handshake(&peer_ip_port) else {
+    pub fn till_bitfield_message(&self, extensions: bool) -> Option<(TcpStream, Handshake, Bitfields)> {
+        let Some((mut stream, peer_handshake)) = self.till_handshake_exchange(extensions) else {
             println!("Failed to exchange handshake message with peer");
             return None;
         };
-        println!("Exchanged handshakes");
-            */
+
+        let Some(bitfield) = Bitfields::from_stream(&mut stream) else {
+            println!("Failed to read bitfield message");
+            return None;
+        };
+
+        Some((stream, peer_handshake, bitfield))
+    }
+
+    pub fn send_extension_message(&self) {
+        let extensions = true;
+        let Some((mut stream, peer_handshake, _bitfield)) = self.till_bitfield_message(extensions) else {
+            println!("Failed to exchange bitfield message");
+            return;
+        };
+
+        if !peer_handshake.extensions {
+            println!("Peer doesn't support extensions");
+            return;
+        }
+
+        let extension = Extension::new();
+        if let Err(e)  = stream.write_all(&extension.to_bytes()) {
+            println!("Failed to write extension message: {e}");
+            return;
+        }
 
     }
 
     fn prepare_for_download(&self) -> Option<TcpStream> {
         let extensions = false;
-        let Some((mut stream, _peer_handshake)) = self.till_handshake_exchange(extensions) else {
-            println!("Failed to exchange handshake message with peer");
-            return None;
-        };
-        println!("Exchanged handshakes");
-        
-        let Some(bitfield) = Bitfields::from_stream(&mut stream) else {
-            println!("Failed to read bitfield message");
+
+        let Some((mut stream, _peer_handshake, bitfield)) = self.till_bitfield_message(extensions) else {
+            println!("Failed to exchange handshake/bitfield message");
             return None;
         };
 

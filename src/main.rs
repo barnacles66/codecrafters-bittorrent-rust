@@ -36,13 +36,7 @@ fn handle_magnet_handshake(link: &String) {
 
     let torrent_client = TorrentClient{torrent};
 
-    let extensions = true;
-    torrent_client.till_handshake_exchange(extensions);
-
-    /*
-    println!("Tracker URL: {}", torrent.tracker_url);
-    println!("Info Hash: {}", hex::encode(&torrent.info_hash));
-    */
+    torrent_client.send_extension_message();
 }
 
 #[derive(Parser)]

@@ -310,7 +310,7 @@ impl BValue {
         }
     }
 
-    fn print(&self) {
+    pub fn print(&self) {
         let mut o = String::new();
         let mut n_tabs = 0;
         self.print_01(&mut o, &mut n_tabs);
