@@ -527,6 +527,15 @@ impl Extension {
             return None;
         };
 
+        let mut buf = Vec::<u8>::new();
+        buf.resize((header.length - 1) as usize , 0);
+        if let Err(e) = stream.read_exact(&mut buf) {
+            println!("Failed to read payload for Extension message: {e}");
+            return None;
+        }
+
+        println!("payload: {buf:?}");
+
         println!("Header len: {}, type: {}", header.length, header.msg_type);
 
         None
@@ -673,6 +682,12 @@ impl TorrentClient {
             println!("Failed to write extension message: {e}");
             return;
         }
+
+        let Some(_peer_extension) = Extension::from_stream(&mut stream) else {
+            println!("Failed to read extension message");
+            return;
+        };
+
 
     }
 
