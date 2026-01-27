@@ -44,7 +44,7 @@ fn handle_magnet_info(link: &String) {
         return;
     };
 
-    let torrent_client = TorrentClient{torrent};
+    let mut torrent_client = TorrentClient{torrent};
 
     torrent_client.send_ext_request();
 }

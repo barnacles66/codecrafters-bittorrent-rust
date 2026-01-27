@@ -451,7 +451,7 @@ impl ExtMsg {
         extension
     }
 
-    pub fn from_stream(stream: &mut TcpStream) -> Option<ExtMsg> {
+    pub fn from_stream(stream: &mut TcpStream) -> Option<(Vec<u8>, ExtMsg)> {
         let Some(header) = MsgHeader::from_stream(stream) else {
             println!("Failed to read msg header for Extension");
             return None;
@@ -472,19 +472,21 @@ impl ExtMsg {
             return None;
         }
 
-        let (_remaining, payload) = BValue::decode_value(&buf);
-        //println!("Remaining bytes: {}", remaining.len());
+        let (remaining, payload) = BValue::decode_value(&buf);
+        //println!("Remaining bytes: {}, buf bytes: {}", remaining.len(), buf.len());
         //supported.print();
 
         //println!("Extension payload: {buf:?}");
 
         //println!("Header len: {}, type: {}", header.length, header.msg_type);
 
-        Some(ExtMsg {
+        let remaining = remaining.to_vec();
+        Some(
+            (remaining, ExtMsg {
             header,
             ext_msg_id: extension_msg_id,
             payload
-        })
+        }))
     }
 
 
@@ -511,7 +513,7 @@ impl ExtHandshake {
     }
 
     pub fn from_stream(stream: &mut TcpStream) -> Option<ExtHandshake> {
-        let Some(ext_msg) = ExtMsg::from_stream(stream) else {
+        let Some((_remaining, ext_msg)) = ExtMsg::from_stream(stream) else {
             return None;
         };
 
@@ -558,19 +560,6 @@ impl ExtRequest {
     fn new(ext_msg_id: u8) -> Self {
         let ext_msg = ExtMsg::new("d8:msg_typei0e5:piecei0ee", ext_msg_id);
         Self {ext_msg}
-        /*
-        let ext_rq_str = ;
-        let (remaining, metadata) = BValue::decode_dict(ext_rq_str.as_bytes());
-        assert!(remaining.is_empty());
-        assert!(metadata.is_dict());
-       
-        let header = MsgHeader::new(1 + 1 + ext_rq_str.len() as u32, 20);
-        Self {
-            header,
-            ext_msg_id,
-            metadata
-        }
-        */
     }
 
     fn to_bytes(&self) -> Vec<u8> {
@@ -578,11 +567,45 @@ impl ExtRequest {
     }
 
     fn from_stream(stream: &mut TcpStream) -> Option<ExtRequest> {
-        let Some(ext_msg) = ExtMsg::from_stream(stream) else {
+        let Some((_remaining, ext_msg)) = ExtMsg::from_stream(stream) else {
             return None;
         };
 
         Some(Self{ext_msg})
+    }
+}
+
+pub struct ExtData {
+    ext_msg: ExtMsg,
+    metadata_contents: BValue,
+}
+
+impl ExtData {
+    fn to_bytes(&self) -> Vec<u8> {
+        todo!();
+    }
+
+    fn from_stream(stream: &mut TcpStream) -> Option<ExtData> {
+        let Some((remaining, ext_msg)) = ExtMsg::from_stream(stream) else {
+            return None;
+        };
+
+        let (remaining, metadata_contents) = BValue::decode_value(&remaining);
+
+        //metadata_contents.print();
+
+        //println!("remaining: {remaining:?}");
+
+        Some(Self{ext_msg, metadata_contents})
+    }
+
+    fn print(&self) {
+        println!("Header:");
+        self.ext_msg.header.print();
+        println!("Payload:");
+        self.ext_msg.payload.print();
+        println!("Metadata:");
+        self.metadata_contents.print();
     }
 }
 
@@ -742,7 +765,7 @@ impl TorrentClient {
         Some((stream, peer_extension))
     }
 
-    pub fn send_ext_request(&self) {
+    pub fn send_ext_request(&mut self) {
         let Some((mut stream, ext_hshake)) = self.exchange_ext_hshake() else {
             return;
         };
@@ -757,6 +780,51 @@ impl TorrentClient {
             println!("Failed to send extension request: {e}");
             return;
         }
+
+        let Some(ext_data) = ExtData::from_stream(&mut stream) else {
+            println!("Failed to read ext-data message.");
+            return;
+        };
+
+        self.update_torrent(&ext_data);
+
+        self.torrent.print();
+
+        //ext_data.print();
+    }
+
+    fn update_torrent(&mut self, ext_data: &ExtData) {
+        let BDict((ref kv, _completed)) = ext_data.metadata_contents else {
+            return;
+        };
+
+        for (k, v) in kv {
+            if k == "length" {
+                let BInt(len) = v else {
+                    continue;
+                };
+
+                self.torrent.length = *len;
+                continue;
+            }
+
+            if k == "piece length" {
+                let BInt(len) = v else {
+                    continue;
+                };
+                self.torrent.piece_length = *len;
+                continue;
+            }
+
+            if k == "pieces" {
+                let BBytes(piece) = v else {
+                    continue;
+                };
+                self.torrent.pieces.push(piece.clone());
+            }
+
+        }
+
     }
 
     fn prepare_for_download(&self) -> Option<TcpStream> {
