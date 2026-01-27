@@ -144,7 +144,7 @@ impl Torrent {
         Some(Self {
             tracker_url: tracker.to_string(),
             piece_length: 0,
-            length: 0,
+            length: 100_00,
             info_hash,
             pieces: Vec::new(),
             full_file: Vec::new(),

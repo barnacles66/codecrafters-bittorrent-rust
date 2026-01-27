@@ -83,7 +83,7 @@ impl Handshake {
 
         let mut reserved:[u8;8] = [0;8];
         if self.extensions {
-            reserved[2] = 32;
+            reserved[5] = 16;
         }
         let _ = handshake.write(&reserved);
 
@@ -501,7 +501,7 @@ impl TorrentClient {
         Some(peer_details)
     }
 
-    pub fn exchange_handshake(&self, peer_ip_port: &str) -> Option<(TcpStream, Handshake)>  {
+    pub fn exchange_handshake(&self, peer_ip_port: &str, extensions: bool) -> Option<(TcpStream, Handshake)>  {
         //self.print_info();
         //self.handle_peers();
 
@@ -510,7 +510,7 @@ impl TorrentClient {
         };
         //println!("peer IP:port: {peer_ip_addr}:{peer_port}");
 
-        let handshake = Handshake::new(&self.torrent.info_hash, false);
+        let handshake = Handshake::new(&self.torrent.info_hash, extensions);
 
         let Some(mut stream) = self.peer_connect(peer_ip_addr, peer_port) else {
             return None;
@@ -562,7 +562,7 @@ impl TorrentClient {
         Some(())
     }
 
-    fn prepare_for_download(&self) -> Option<TcpStream> {
+    pub fn till_handshake_exchange(&self, extensions: bool) -> Option<(TcpStream, Handshake)> {
         let Some(peers) =  self.fetch_peers() else {
             println!("Failed to fetch peers");
             return None;
@@ -575,7 +575,21 @@ impl TorrentClient {
 
         let peer_ip_port = format!("{}:{}", peer.0, peer.1);
 
+        self.exchange_handshake(&peer_ip_port, extensions)
+
+            /*
         let Some((mut stream, _peer_handshake)) = self.exchange_handshake(&peer_ip_port) else {
+            println!("Failed to exchange handshake message with peer");
+            return None;
+        };
+        println!("Exchanged handshakes");
+            */
+
+    }
+
+    fn prepare_for_download(&self) -> Option<TcpStream> {
+        let extensions = false;
+        let Some((mut stream, _peer_handshake)) = self.till_handshake_exchange(extensions) else {
             println!("Failed to exchange handshake message with peer");
             return None;
         };

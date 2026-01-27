@@ -14,10 +14,6 @@ use torrent::Torrent;
 pub mod torrent_client;
 use torrent_client::TorrentClient;
 
-use url::Url;
-
-use std::borrow::Cow;
-
 fn handle_decode(encoded_value: &String) {
     let (_remaining, decoded_value) = BValue::decode_value(encoded_value.as_bytes());
 
@@ -25,28 +21,28 @@ fn handle_decode(encoded_value: &String) {
 }
 
 fn handle_magnet_parse(link: &String) {
-    let url = match Url::parse(link) {
-        Ok(url) => url,
-        Err(e) => {
-            println!("Failed to parse url: {link}: {e}");
-            return; 
-        }
+    let Some(torrent) = Torrent::from_uri(&link) else {
+        return;
     };
 
-    let mut tracker = Cow::from("");
-    let mut info_hash = Cow::from("");
-    for (k, v) in url.query_pairs() {
-        if k == "tr" {
-            tracker = v.to_owned();
-        } else if k == "xt" {
-            info_hash = match v.strip_prefix("urn:btih:") {
-                Some(s) => Cow::from(s.to_string()),
-                None => Cow::from(""), 
-            };
-        }
-    }
-    println!("Tracker URL: {tracker}");
-    println!("Info Hash: {info_hash}");
+    println!("Tracker URL: {}", torrent.tracker_url);
+    println!("Info Hash: {}", hex::encode(&torrent.info_hash));
+}
+
+fn handle_magnet_handshake(link: &String) {
+    let Some(torrent) = Torrent::from_uri(&link) else {
+        return;
+    };
+
+    let torrent_client = TorrentClient{torrent};
+
+    let extensions = true;
+    torrent_client.till_handshake_exchange(extensions);
+
+    /*
+    println!("Tracker URL: {}", torrent.tracker_url);
+    println!("Info Hash: {}", hex::encode(&torrent.info_hash));
+    */
 }
 
 #[derive(Parser)]
@@ -85,6 +81,10 @@ enum Commands {
     ///Parse Magnet link
     #[command(name="magnet_parse")]
     MagnetParse(MagnetParseArgs),
+
+    ///Print PeerID fetched during a handshake using a Magnet URI
+    #[command(name="magnet_handshake")]
+    MagnetHandshake(MagnetHandshakeArgs),
 }
 
 #[derive(Args, Debug)]
@@ -143,6 +143,12 @@ struct MagnetParseArgs {
     link: String,
 }
 
+#[derive(Args, Debug)]
+struct MagnetHandshakeArgs {
+    ///Magnet link
+    link: String,
+}
+
 fn main() {
     let cli = match Cli::try_parse() {
         Ok(c) => c,
@@ -186,7 +192,7 @@ fn main() {
 
             let torrent_client = TorrentClient {torrent};
 
-            torrent_client.exchange_handshake(&args.peer_ip_port);
+            torrent_client.exchange_handshake(&args.peer_ip_port, false);
 
         },
         Commands::DownloadPiece(args) => {
@@ -211,6 +217,7 @@ fn main() {
 
         },
         Commands::MagnetParse(args) => handle_magnet_parse(&args.link),
+        Commands::MagnetHandshake(args) => handle_magnet_handshake(&args.link),
 
     }
 }
