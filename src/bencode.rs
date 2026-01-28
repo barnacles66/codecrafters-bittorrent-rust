@@ -4,7 +4,7 @@ pub trait BValueMethods {
     fn is_no_value(&self) -> bool;
     fn is_dict(&self) -> bool;
 
-    fn get_dict(& self, name: &str) -> Option<BValue>;
+    fn get_dict(&self, name: &str) -> Option<BValue>;
     fn without_quotes(&self) -> String;
 
     fn decode_value(encoded: &[u8]) -> (&[u8], BValue);
@@ -15,10 +15,10 @@ pub trait BValueMethods {
 
     fn encode_value(value: &BValue, write_to: &mut Vec<u8>);
     fn encode_string(to_encode: &str, write_to: &mut Vec<u8>);
-    fn encode_bytes(to_encode: &Vec<u8>, write_to: &mut Vec<u8>);
+    fn encode_bytes(to_encode: &[u8], write_to: &mut Vec<u8>);
     fn encode_int(to_encode: i64, write_to: &mut Vec<u8>);
-    fn encode_list(to_encode: &Vec<BValue>, write_to: &mut Vec<u8>);
-    fn encode_dict(to_encode: &Vec<(String, BValue)>, write_to: &mut Vec<u8>);
+    fn encode_list(to_encode: &[BValue], write_to: &mut Vec<u8>);
+    fn encode_dict(to_encode: &[(String, BValue)], write_to: &mut Vec<u8>);
 }
 
 #[derive(Debug, Clone)]
@@ -42,43 +42,36 @@ impl BValueMethods for BValue {
         } else if *b == b'i' {
             Self::decode_int(encoded)
         } else if *b == b'l' {
-            Self::decode_list(encoded) 
+            Self::decode_list(encoded)
         } else if *b == b'd' {
             Self::decode_dict(encoded)
         } else {
             (encoded, BNoValue)
         }
-
     }
 
     fn is_no_value(&self) -> bool {
-        match self {
-            BNoValue => true,
-            _ => false,
-        }
+        matches!(self, BNoValue)
     }
 
     fn is_dict(&self) -> bool {
-        match self {
-            BDict(_) => true,
-            _ => false,
-        }
+        matches!(self, BDict(_))
     }
 
-    fn get_dict(& self, name: &str) -> Option<BValue> {
+    fn get_dict(&self, name: &str) -> Option<BValue> {
         match self {
             BString(_) => None,
             BBytes(_) => None,
             BInt(_) => None,
             BList(_) => None,
-            BDict((d, _done)) => { 
-                for (k, v) in d  {
+            BDict((d, _done)) => {
+                for (k, v) in d {
                     if k == name && v.is_dict() {
                         return Some(v.clone());
                     }
                 }
                 None
-            },
+            }
             BNoValue => None,
         }
     }
@@ -93,7 +86,7 @@ impl BValueMethods for BValue {
                     return with_quotes.clone();
                 };
                 s_02.to_string()
-            },
+            }
             _ => self.to_string(),
         }
     }
@@ -124,8 +117,7 @@ impl BValueMethods for BValue {
 
         let bv = match str::from_utf8(val_slice) {
             Ok(val_str) => BString(val_str.to_string()),
-            Err(_e) =>  BBytes(val_slice.to_vec()),
-            
+            Err(_e) => BBytes(val_slice.to_vec()),
         };
 
         let Some(remaining) = encoded.get(end..) else {
@@ -170,32 +162,31 @@ impl BValueMethods for BValue {
         let _ = write_to.write(encoded.as_bytes());
     }
 
-    fn encode_bytes(to_encode: &Vec<u8>, write_to: &mut Vec<u8>) {
+    fn encode_bytes(to_encode: &[u8], write_to: &mut Vec<u8>) {
         let encoded_01 = format!("{}:", to_encode.len());
         let _ = write_to.write(encoded_01.as_bytes());
-        let _ = write_to.write(&to_encode);
+        let _ = write_to.write(to_encode);
     }
 
     fn encode_int(to_encode: i64, write_to: &mut Vec<u8>) {
         let encoded = format!("i{to_encode}e");
         let _ = write_to.write(encoded.as_bytes());
-
     }
 
-    fn encode_list(to_encode: &Vec<BValue>, write_to: &mut Vec<u8>) {
-        let header = format!("l");
+    fn encode_list(to_encode: &[BValue], write_to: &mut Vec<u8>) {
+        let header = "l".to_string();
         let _ = write_to.write(header.as_bytes());
 
         for bv in to_encode {
             Self::encode_value(bv, write_to);
         }
 
-        let footer = format!("e");
+        let footer = "e".to_string();
         let _ = write_to.write(footer.as_bytes());
     }
 
-    fn encode_dict(to_encode: &Vec<(String, BValue)>, write_to: &mut Vec<u8>) {
-        let header = format!("d");
+    fn encode_dict(to_encode: &[(String, BValue)], write_to: &mut Vec<u8>) {
+        let header = "d".to_string();
         let _ = write_to.write(header.as_bytes());
 
         for (k, v) in to_encode {
@@ -203,21 +194,20 @@ impl BValueMethods for BValue {
             Self::encode_value(v, write_to);
         }
 
-        let footer = format!("e");
+        let footer = "e".to_string();
         let _ = write_to.write(footer.as_bytes());
     }
 
     fn encode_value(value: &BValue, write_to: &mut Vec<u8>) {
         match value {
             BString(s) => Self::encode_string(s.as_str(), write_to),
-            BBytes(v) => Self::encode_bytes(&v, write_to),
+            BBytes(v) => Self::encode_bytes(v, write_to),
             BInt(i) => Self::encode_int(*i, write_to),
             BList((v, _b)) => Self::encode_list(v, write_to),
             BDict((v, _b)) => Self::encode_dict(v, write_to),
-            BNoValue => {},
+            BNoValue => {}
         }
     }
-
 
     fn decode_list(encoded: &[u8]) -> (&[u8], BValue) {
         let Some(list_slice) = encoded.get(1..) else {
@@ -246,7 +236,6 @@ impl BValueMethods for BValue {
 
         (remaining, BList((v, done)))
     }
-
 
     fn decode_dict(encoded: &[u8]) -> (&[u8], BValue) {
         let Some(dict_slice) = encoded.get(1..) else {
@@ -294,20 +283,22 @@ impl BValueMethods for BValue {
 
         (remaining, BDict((v, done)))
     }
-
 }
 
-fn a2s(output: &mut String, rhs: String) {
-    output.push_str(rhs.as_str());
+fn a2s(output: &mut String, rhs: &str) {
+    output.push_str(rhs);
 }
 
 impl BValue {
     fn has_newline(&self) -> bool {
+        matches!(self, BList(_) | BDict(_))
+        /*
         match self {
             BList(_) => true,
             BDict(_) => true,
             _ => false,
         }
+            */
     }
 
     pub fn print(&self) {
@@ -324,7 +315,7 @@ impl BValue {
                 continue;
             }
 
-            o_02.push_str(&line);
+            o_02.push_str(line);
             o_02.push('\n');
         }
         print!("{o_02}");
@@ -333,75 +324,75 @@ impl BValue {
     fn print_01(&self, o: &mut String, n_tabs: &mut usize) {
         let my_tab = "  ";
         match self {
-            BString(s) => a2s(o, format!("{s}")),
-            BBytes(v) => a2s(o, format!("{} bytes", v.len())),
-            BInt(i) => a2s(o, format!("{i}")),
+            BString(s) => a2s(o, s),
+            BBytes(v) => a2s(o, &format!("{} bytes", v.len())),
+            BInt(i) => a2s(o, &format!("{i}")),
             BList((l, _done)) => {
                 *n_tabs += 1;
-                a2s(o, format!("\n"));
+                a2s(o, "\n");
                 for _ in 0..(*n_tabs - 1) {
-                    a2s(o, format!("{my_tab}"));
+                    a2s(o, my_tab);
                 }
-                a2s(o, format!("List-start:{}", *n_tabs));
+                a2s(o, &format!("List-start:{}", *n_tabs));
                 *n_tabs += 1;
                 let mut ended_with_newline = false;
                 for item in l {
                     if !item.has_newline() && !ended_with_newline {
-                        a2s(o, format!("\n"));
+                        a2s(o, "\n");
                     }
                     for _ in 0..(*n_tabs - 1) {
-                        a2s(o, format!("{my_tab}"));
+                        a2s(o, my_tab);
                     }
                     if !item.has_newline() {
-                        a2s(o, format!("{my_tab}"));
+                        a2s(o, my_tab);
                     }
                     item.print_01(o, n_tabs);
                     ended_with_newline = item.has_newline();
                 }
                 *n_tabs -= 1;
                 if !ended_with_newline {
-                    a2s(o, format!("\n"));
+                    a2s(o, "\n");
                 }
                 for _ in 0..(*n_tabs - 1) {
-                    a2s(o, format!("{my_tab}"));
+                    a2s(o, my_tab);
                 }
-                a2s(o, format!("List-end:{}\n", *n_tabs));
+                a2s(o, &format!("List-end:{}\n", *n_tabs));
                 *n_tabs -= 1;
             }
             BDict((d, _done)) => {
                 *n_tabs += 1;
-                a2s(o, format!("\n"));
+                a2s(o, "\n");
                 for _ in 0..(*n_tabs - 1) {
-                    a2s(o, format!("{my_tab}"));
+                    a2s(o, my_tab);
                 }
-                a2s(o, format!("Dict-start:{}", *n_tabs));
+                a2s(o, &format!("Dict-start:{}", *n_tabs));
                 *n_tabs += 1;
                 let mut ended_with_newline = false;
                 for (k, v) in d {
                     if !ended_with_newline {
-                        a2s(o, format!("\n"));
+                        a2s(o, "\n");
                     }
                     for _ in 0..(*n_tabs - 1) {
-                        a2s(o, format!("{my_tab}"));
+                        a2s(o, my_tab);
                     }
-                    a2s(o, format!("{k}"));
-                    a2s(o, format!(":"));
+                    a2s(o, k);
+                    a2s(o, ":");
                     v.print_01(o, n_tabs);
                     match v {
                         BList(_) => {}
-                        _ => a2s(o, format!("\n")),
+                        _ => a2s(o, "\n"),
                     }
                     ended_with_newline = v.has_newline();
                     //println!();
                 }
                 *n_tabs -= 1;
                 if !ended_with_newline {
-                    a2s(o, format!("\n"));
+                    a2s(o, "\n");
                 }
                 for _ in 0..(*n_tabs - 1) {
-                    a2s(o, format!("{my_tab}"));
+                    a2s(o, my_tab);
                 }
-                a2s(o, format!("Dict-end:{}\n", *n_tabs));
+                a2s(o, &format!("Dict-end:{}\n", *n_tabs));
                 *n_tabs -= 1;
             }
             BNoValue => {}
@@ -458,7 +449,7 @@ impl ToString for BValue {
                 s
             }
             BNoValue => String::new(),
-    }
+        }
     }
 }
 

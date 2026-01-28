@@ -1,6 +1,6 @@
 use crate::BValue;
+use crate::BValue::{BBytes, BDict, BInt};
 use crate::BValueMethods;
-use crate::BValue::{BBytes, BInt, BDict};
 
 use sha::sha1::Sha1;
 use sha::utils::{Digest, DigestExt};
@@ -17,18 +17,15 @@ pub struct Torrent {
     pub tracker_url: String,
     pub piece_length: i64,
     pub length: i64,
-    pub info_hash: Vec::<u8>,
-    pub pieces: Vec::<Vec::<u8>>,
-    full_file: Vec::<u8>,
+    pub info_hash: Vec<u8>,
+    pub pieces: Vec<Vec<u8>>,
+    full_file: Vec<u8>,
     decoded: BValue,
 }
 
 impl Torrent {
-
     pub fn new(torrent_file: &str) -> Option<Torrent> {
-        let Some(full_file) = Self::read_torrent_file(torrent_file) else {
-            return None;
-        };
+        let full_file = Self::read_torrent_file(torrent_file)?;
 
         let (_rem, value) = BValue::decode_value(&full_file);
         //value.print();
@@ -41,7 +38,7 @@ impl Torrent {
         let mut tracker_url = String::new();
         let mut piece_length = 0_i64;
         let mut length = 0_i64;
-        let mut pieces = Vec::<Vec::<u8>>::new();
+        let mut pieces = Vec::<Vec<u8>>::new();
 
         for (key, value) in torrent_dict.iter() {
             if key == "announce" {
@@ -63,6 +60,8 @@ impl Torrent {
                             _ => continue,
                         }
                     } else if key_02 == "pieces" {
+                        Torrent::add_pieces(&mut pieces, value_02);
+                        /*
                         let BBytes(v) = value_02 else {
                             continue;
                         };
@@ -72,13 +71,14 @@ impl Torrent {
                             continue;
                         }
 
-                        let mut start = 0; 
+                        let mut start = 0;
                         let mut end = 20;
                         while let Some(next_piece) = v.get(start..end) {
                             pieces.push(next_piece.to_vec());
                             start = end;
                             end += 20;
                         }
+                        */
                     }
                 }
             }
@@ -95,7 +95,7 @@ impl Torrent {
         sha1_obj.digest(&buff[..]);
 
         let info_hash = sha1_obj.to_bytes();
-        
+
         Some(Self {
             tracker_url,
             piece_length,
@@ -112,7 +112,7 @@ impl Torrent {
             Ok(url) => url,
             Err(e) => {
                 println!("Failed to parse url: {magnet_uri}: {e}");
-                return None; 
+                return None;
             }
         };
 
@@ -124,12 +124,12 @@ impl Torrent {
             } else if k == "xt" {
                 info_hash_str = match v.strip_prefix("urn:btih:") {
                     Some(s) => Cow::from(s.to_string()),
-                    None => Cow::from(""), 
+                    None => Cow::from(""),
                 };
             }
         }
 
-        if tracker == "" || info_hash_str == "" {
+        if tracker.is_empty() || info_hash_str.is_empty() {
             return None;
         }
 
@@ -144,13 +144,12 @@ impl Torrent {
         Some(Self {
             tracker_url: tracker.to_string(),
             piece_length: 0,
-            length: 100_00,
+            length: 10_000,
             info_hash,
             pieces: Vec::new(),
             full_file: Vec::new(),
             decoded: BValue::BNoValue,
         })
-
     }
 
     pub fn read_torrent_file(torrent_file: &str) -> Option<Vec<u8>> {
@@ -171,7 +170,7 @@ impl Torrent {
             }
         };
 
-        return Some(buf);
+        Some(buf)
     }
 
     pub fn print(&self) {
@@ -182,11 +181,29 @@ impl Torrent {
         self.print_piece_hashes();
     }
 
-    fn print_piece_hashes(&self) {
-        println!("Piece Hashes:");
-        for piece in self.pieces.iter() {
-            println!("{}", hex::encode(&piece));
+    pub fn add_pieces(pieces: &mut Vec<Vec<u8>>, value: &BValue) {
+        let BBytes(v) = value else {
+            return;
+        };
+
+        if v.len() % 20 != 0 {
+            println!("pieces value length is not a multiple of 20. Dropping it.");
+            return;
+        }
+
+        let mut start = 0;
+        let mut end = 20;
+        while let Some(next_piece) = v.get(start..end) {
+            pieces.push(next_piece.to_vec());
+            start = end;
+            end += 20;
         }
     }
 
+    fn print_piece_hashes(&self) {
+        println!("Piece Hashes:");
+        for piece in self.pieces.iter() {
+            println!("{}", hex::encode(piece));
+        }
+    }
 }

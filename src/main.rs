@@ -1,11 +1,11 @@
 #![allow(dead_code)]
 use std::string::ToString;
 
-use clap::{Parser, Subcommand, Args};
 use clap::error::ErrorKind::*;
+use clap::{Args, Parser, Subcommand};
 
 pub mod bencode;
-use bencode::{BValue};
+use bencode::BValue;
 use bencode::BValueMethods;
 
 pub mod torrent;
@@ -34,9 +34,9 @@ fn handle_magnet_handshake(link: &String) {
         return;
     };
 
-    let torrent_client = TorrentClient{torrent};
+    let torrent_client = TorrentClient { torrent };
 
-    torrent_client.exchange_ext_hshake();
+    torrent_client.till_exchange_ext_hshake(true);
 }
 
 fn handle_magnet_info(link: &String) {
@@ -44,10 +44,23 @@ fn handle_magnet_info(link: &String) {
         return;
     };
 
-    let mut torrent_client = TorrentClient{torrent};
+    let mut torrent_client = TorrentClient { torrent };
 
-    torrent_client.send_ext_request();
+    //let extensions = true;
+    torrent_client.till_send_ext_request(true);
 }
+
+fn handle_magnet_download_piece(filename: &str, link: &str, index: u32) {
+    let Some(torrent) = Torrent::from_uri(&link) else {
+        return;
+    };
+
+    let mut torrent_client = TorrentClient { torrent };
+
+    let extensions = true;
+    torrent_client.till_handle_download_piece(filename, index, extensions);
+}
+
 #[derive(Parser)]
 #[command(name = "MyTorrentClient")]
 #[command(version = "0.1")]
@@ -68,36 +81,40 @@ enum Commands {
     ///Print info about a torrent file
     Info(InfoArgs),
 
-    ///Print out a list of peers 
+    ///Print out a list of peers
     Peers(InfoArgs),
 
     ///Print PeerID fetched during a handshake
     Handshake(HandshakeArgs),
 
     ///Download one piece of the file
-    #[command(name="download_piece")]
+    #[command(name = "download_piece")]
     DownloadPiece(DownloadPieceArgs),
 
     ///Download the whole file
     Download(DownloadArgs),
 
     ///Parse Magnet link
-    #[command(name="magnet_parse")]
+    #[command(name = "magnet_parse")]
     MagnetParse(MagnetParseArgs),
 
     ///Print PeerID fetched during a handshake using a Magnet URI
-    #[command(name="magnet_handshake")]
+    #[command(name = "magnet_handshake")]
     MagnetHandshake(MagnetParseArgs),
 
-    ///Print torrent info starting from a Magnet URI 
-    #[command(name="magnet_info")]
+    ///Print torrent info starting from a Magnet URI
+    #[command(name = "magnet_info")]
     MagnetInfo(MagnetParseArgs),
+
+    ///Download one piece of the file using a magnet link
+    #[command(name = "magnet_download_piece")]
+    MagnetDownloadPiece(MagnetDownloadPieceArgs),
 }
 
 #[derive(Args, Debug)]
 struct DecodeArgs {
-   ///Value to decode
-   value: String, 
+    ///Value to decode
+    value: String,
 }
 
 #[derive(Args, Debug)]
@@ -152,6 +169,19 @@ struct MagnetParseArgs {
     link: String,
 }
 
+#[derive(Args, Debug)]
+struct MagnetDownloadPieceArgs {
+    #[arg(short = 'o', long)]
+    ///Output filename
+    output_filename: String,
+
+    ///Magnet URI
+    link: String,
+
+    ///Piece index
+    piece_index: u32,
+}
+
 /*
 #[derive(Args, Debug)]
 struct MagnetHandshakeArgs {
@@ -167,13 +197,13 @@ fn main() {
             match e.kind() {
                 DisplayHelp => {
                     print!("{e}");
-                },
+                }
                 _ => {
                     println!("Failed to parse arguments: {e}");
                 }
             }
             return;
-        },
+        }
     };
 
     match cli.command {
@@ -183,54 +213,56 @@ fn main() {
                 return;
             };
 
-            let torrent_client = TorrentClient {torrent};
+            let torrent_client = TorrentClient { torrent };
 
             torrent_client.print_info();
-        },
+        }
         Commands::Peers(args) => {
             let Some(torrent) = Torrent::new(&args.file_name) else {
                 return;
             };
 
-            let torrent_client = TorrentClient {torrent};
+            let torrent_client = TorrentClient { torrent };
 
             torrent_client.fetch_peers();
-        },
+        }
         Commands::Handshake(args) => {
             let Some(torrent) = Torrent::new(&args.file_name) else {
                 return;
             };
 
-            let torrent_client = TorrentClient {torrent};
+            let torrent_client = TorrentClient { torrent };
 
             torrent_client.exchange_handshake(&args.peer_ip_port, false);
-
-        },
+        }
         Commands::DownloadPiece(args) => {
-
             let Some(torrent) = Torrent::new(&args.file_name) else {
                 return;
             };
 
-            let torrent_client = TorrentClient {torrent};
+            let mut torrent_client = TorrentClient { torrent };
 
-            torrent_client.handle_download_piece(&args.output_filename, args.piece_index);
-
-        },
+            torrent_client.till_handle_download_piece(
+                &args.output_filename,
+                args.piece_index,
+                false,
+            );
+        }
         Commands::Download(args) => {
             let Some(torrent) = Torrent::new(&args.file_name) else {
                 return;
             };
 
-            let torrent_client = TorrentClient {torrent};
+            let mut torrent_client = TorrentClient { torrent };
 
-            torrent_client.handle_download(&args.output_filename);
-
-        },
+            torrent_client.till_handle_download(&args.output_filename);
+        }
         Commands::MagnetParse(args) => handle_magnet_parse(&args.link),
         Commands::MagnetHandshake(args) => handle_magnet_handshake(&args.link),
         Commands::MagnetInfo(args) => handle_magnet_info(&args.link),
-
+        Commands::MagnetDownloadPiece(args) => {
+            handle_magnet_download_piece(&args.output_filename, &args.link, args.piece_index)
+        }
     }
 }
 
@@ -314,13 +346,16 @@ fn test_encode_string() {
     let mut buff = Vec::<u8>::new();
     let s = "Hello world!";
     encode_string(s, &mut buff);
-    assert_eq!(String::from_utf8(buff).unwrap(), "12:Hello world!".to_string());
+    assert_eq!(
+        String::from_utf8(buff).unwrap(),
+        "12:Hello world!".to_string()
+    );
 }
 
 #[test]
 fn test_encode_bytes() {
     let mut buff = Vec::<u8>::new();
-    let v:Vec<u8> = vec![25, 33, 33, 225, 133, 1, 2, 9];
+    let v: Vec<u8> = vec![25, 33, 33, 225, 133, 1, 2, 9];
     encode_bytes(&v, &mut buff);
     let mut output = Vec::from(format!("{}:", v.len()).as_bytes());
     v.iter().for_each(|b| output.push(*b));
@@ -346,8 +381,10 @@ fn test_encode_list() {
     v.push(bv_02);
 
     encode_list(&v, &mut buff);
-    assert_eq!(String::from_utf8(buff).unwrap(),
-        "li500e5:Helloe".to_string());
+    assert_eq!(
+        String::from_utf8(buff).unwrap(),
+        "li500e5:Helloe".to_string()
+    );
 
     let mut buff = Vec::<u8>::new();
     let v_02 = v.clone();
@@ -355,11 +392,13 @@ fn test_encode_list() {
     v.push(bv_03);
 
     encode_list(&v, &mut buff);
-    assert_eq!(String::from_utf8(buff).unwrap(),
-        "li500e5:Helloli500e5:Helloee".to_string())
+    assert_eq!(
+        String::from_utf8(buff).unwrap(),
+        "li500e5:Helloli500e5:Helloee".to_string()
+    )
 }
 
-#[test] 
+#[test]
 fn test_dict() {
     let mut buff = Vec::<u8>::new();
 
@@ -370,7 +409,8 @@ fn test_dict() {
     v.push(("second".to_string(), bv));
 
     encode_dict(&v, &mut buff);
-    assert_eq!(String::from_utf8(buff).unwrap(),
-        "d5:firsti896e6:second5:Helloe".to_string());
+    assert_eq!(
+        String::from_utf8(buff).unwrap(),
+        "d5:firsti896e6:second5:Helloe".to_string()
+    );
 }
-
