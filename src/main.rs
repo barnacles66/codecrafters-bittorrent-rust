@@ -61,6 +61,18 @@ fn handle_magnet_download_piece(filename: &str, link: &str, index: u32) {
     torrent_client.till_handle_download_piece(filename, index, extensions);
 }
 
+fn handle_magnet_download(filename: &str, link: &str) {
+    let Some(torrent) = Torrent::from_uri(&link) else {
+        return;
+    };
+
+    let mut torrent_client = TorrentClient { torrent };
+
+    let extensions = true;
+    torrent_client.till_handle_download(filename, extensions);
+}
+
+
 #[derive(Parser)]
 #[command(name = "MyTorrentClient")]
 #[command(version = "0.1")]
@@ -109,6 +121,10 @@ enum Commands {
     ///Download one piece of the file using a magnet link
     #[command(name = "magnet_download_piece")]
     MagnetDownloadPiece(MagnetDownloadPieceArgs),
+
+    ///Download the whole file using a magnet link
+    #[command(name = "magnet_download")]
+    MagnetDownload(MagnetDownloadArgs),
 }
 
 #[derive(Args, Debug)]
@@ -180,6 +196,16 @@ struct MagnetDownloadPieceArgs {
 
     ///Piece index
     piece_index: u32,
+}
+
+#[derive(Args, Debug)]
+struct MagnetDownloadArgs {
+    #[arg(short = 'o', long)]
+    ///Output filename
+    output_filename: String,
+
+    ///Magnet URI
+    link: String,
 }
 
 /*
@@ -255,13 +281,16 @@ fn main() {
 
             let mut torrent_client = TorrentClient { torrent };
 
-            torrent_client.till_handle_download(&args.output_filename);
+            torrent_client.till_handle_download(&args.output_filename, false);
         }
         Commands::MagnetParse(args) => handle_magnet_parse(&args.link),
         Commands::MagnetHandshake(args) => handle_magnet_handshake(&args.link),
         Commands::MagnetInfo(args) => handle_magnet_info(&args.link),
         Commands::MagnetDownloadPiece(args) => {
             handle_magnet_download_piece(&args.output_filename, &args.link, args.piece_index)
+        },
+        Commands::MagnetDownload(args) => {
+            handle_magnet_download(&args.output_filename, &args.link)
         }
     }
 }

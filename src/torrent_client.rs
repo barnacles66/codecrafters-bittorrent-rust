@@ -871,8 +871,7 @@ impl TorrentClient {
         }
     }
 
-    pub fn till_handle_download(&mut self, output_filename: &str) -> Option<()> {
-        let extensions = false;
+    pub fn till_handle_download(&mut self, output_filename: &str, extensions: bool) -> Option<()> {
         let mut stream = self.till_prepare_for_download(extensions)?;
 
         let n_pieces = self.torrent.pieces.len();
